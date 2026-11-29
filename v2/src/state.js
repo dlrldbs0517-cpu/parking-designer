@@ -1,5 +1,5 @@
-import { calculateDemand, emptyDemand } from "./demand.js?v=400";
-import { stallRuleTargets } from "./stallTypes.js?v=400";
+import { calculateDemand, emptyDemand } from "./demand.js?v=401";
+import { stallRuleTargets } from "./stallTypes.js?v=401";
 import {
   basementCount,
   bestLayoutFor,
@@ -27,7 +27,7 @@ import {
   stairCoreInterior,
   towerBlockRects,
   towerTransferNotes,
-} from "./layout.js?v=400";
+} from "./layout.js?v=401";
 import {
   addModule as chainAddModule,
   applyPlateMeta,
@@ -41,7 +41,7 @@ import {
   slopePlan,
   analyzeOnPlate,
   buildChain,
-} from "./rampModules.js?v=400";
+} from "./rampModules.js?v=401";
 import {
   normalizePolygon,
   outsideBlockRects,
@@ -50,7 +50,7 @@ import {
   polygonFromPlate,
   rectPolygon,
   validatePolygon,
-} from "./polygon.js?v=400";
+} from "./polygon.js?v=401";
 
 export const state = {
   step: 1,
@@ -492,7 +492,7 @@ export function refreshVariants(quick = false) {
   state.variants = generateVariants({
     plate: state.plate,
     cores: state.cores,
-    openings: state.openings,
+    openings: alignedOpenings(),
     ramps: state.ramps,
     rampPlacement: state.rampPlacement,
     entranceMode: state.entranceMode,
@@ -543,7 +543,7 @@ export function optimizeLayout({ refresh = true } = {}) {
   const best = bestLayoutFor({
     plate: state.plate,
     cores: state.cores,
-    openings: state.openings,
+    openings: alignedOpenings(),
     ramps: state.ramps,
     rampPlacement: state.rampPlacement,
     entranceMode: state.entranceMode,
@@ -753,7 +753,7 @@ export function generatePlate(opts = {}) {
       const one = layoutParking({
         plate: state.plate,
         cores: state.cores,
-        openings: state.openings,
+        openings: alignedOpenings(),
         ramps: state.ramps,
         rampPlacement: state.rampPlacement,
         entranceMode: state.entranceMode,
@@ -1876,21 +1876,46 @@ export function rampModuleInfo(ramp = selectedRamp()) {
   return { ramp: cur, plan, site, chain, legacyEq: isLegacyEquivalent(cur, state.plate) };
 }
 
+/** (2026-11-29) 외부 U자·180° 램프: 들어가는 다리·나오는 다리 입구 위치(변 따라 t). 없으면 null. */
+function outerMouthT(ramp, kind) {
+  if (!ramp || !state.plate) return null;
+  const form = ramp.form || state.rampForm;
+  if ((ramp.placement || state.rampPlacement) !== "external" || !["outer9090", "outer180"].includes(form)) return null;
+  if (Array.isArray(ramp.modules) && ramp.modules.length) return null;
+  let sh = null;
+  try { sh = rampShape({ ...ramp, form }, { ...state.plate, rampForm: form }); } catch (e) { return null; }
+  const m = (sh && sh.mouths || []).find((mm) => mm.role === kind && mm.lip);
+  if (!m) return null;
+  const ns = ramp.edge === "s" || ramp.edge === "n";
+  return Math.round((ns ? m.lip.x + m.lip.w / 2 : m.lip.y + m.lip.d / 2) * 1000) / 1000;
+}
+
+/** 램프에 붙은 출입구를 실제 입구 다리에 맞춰 둔다(state.openings를 고쳐서 돌려줌). */
+function alignedOpenings() {
+  state.openings.forEach((op, i) => {
+    if (!op.linkedRamp) return;
+    const ramp = state.ramps.find((r) => r.id === op.linkedRamp);
+    const t = outerMouthT(ramp, op.kind);
+    if (t != null && Math.abs((op.t ?? 0) - t) > 0.01) state.openings[i] = { ...op, edge: ramp.edge, t };
+  });
+  return state.openings;
+}
+
 function syncIntegrated(ramp) {
   const width = ramp.width;
   const existing = state.openings.filter((opening) => opening.linkedRamp === ramp.id);
   if (existing.length >= 2) {
     existing.forEach((opening) => {
       opening.edge = ramp.edge;
-      opening.t = ramp.t;
+      opening.t = outerMouthT(ramp, opening.kind) ?? ramp.t;
       opening.width = width;
     });
     return;
   }
   state.openings = state.openings.filter((opening) => !opening.linkedRamp);
   state.openings.push(
-    clampOpening({ id: state.nextId++, kind: "in", edge: ramp.edge, t: ramp.t, width, linkedRamp: ramp.id }, state.plate),
-    clampOpening({ id: state.nextId++, kind: "out", edge: ramp.edge, t: ramp.t, width, linkedRamp: ramp.id }, state.plate),
+    clampOpening({ id: state.nextId++, kind: "in", edge: ramp.edge, t: outerMouthT(ramp, "in") ?? ramp.t, width, linkedRamp: ramp.id }, state.plate),
+    clampOpening({ id: state.nextId++, kind: "out", edge: ramp.edge, t: outerMouthT(ramp, "out") ?? ramp.t, width, linkedRamp: ramp.id }, state.plate),
   );
 }
 

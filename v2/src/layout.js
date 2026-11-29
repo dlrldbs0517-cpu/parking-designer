@@ -1,4 +1,4 @@
-import { assignStallTypes, tallyStallTypes, stallRuleTargets } from "./stallTypes.js?v=400";
+import { assignStallTypes, tallyStallTypes, stallRuleTargets } from "./stallTypes.js?v=401";
 import {
   externalBend9090Shape,
   externalCurve90Shape,
@@ -8,14 +8,14 @@ import {
   rampFormOf,
   rampsForLevel,
   spiralRampShape,
-} from "./rampForms.js?v=400";
-import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=400";
+} from "./rampForms.js?v=401";
+import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=401";
 import {
   analyzeOnPlate,
   slopePlan,
   usesModuleLayout,
   buildChain,
-} from "./rampModules.js?v=400";
+} from "./rampModules.js?v=401";
 import {
   polygonFromPlate,
   rectPolygon,
@@ -23,7 +23,7 @@ import {
   outsideBlockRects,
   isRectangularPlate,
   insetPolygon,
-} from "./polygon.js?v=400";
+} from "./polygon.js?v=401";
 
 export {
   lowerFloorRamp,
@@ -33,8 +33,8 @@ export {
   spiralRampShape,
   externalBend9090Shape,
   externalUTurn180Shape,
-} from "./rampForms.js?v=400";
-export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=400";
+} from "./rampForms.js?v=401";
+export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=401";
 
 /** 모듈 사슬 램프의 평면 분석(legacy 동등이면 null). */
 function moduleSiteOf(ramp, plate, blocks = []) {
@@ -3377,10 +3377,15 @@ function layoutCore(input) {
         let best = null;
         const R2 = (LIM - 0.3) * (LIM - 0.3);
         const cands = [];
-        for (let x = x0; x <= x1; x += 1) {
+        // 기존 기둥 줄(기둥 중심 x·y, 격자선)이 만나는 자리만 — 아무 데나 세우면 칸 사이에 기둥이 떠 보인다
+        const uniq = (arr) => [...new Set(arr.map((v) => Math.round(v * 20) / 20))];
+        const lineX = uniq(columns.map((c) => c.x + c.w / 2).concat(gridX || [])).filter((v) => v >= x0 && v <= x1);
+        const lineY = uniq(columns.map((c) => c.y + c.d / 2).concat(gridY || [])).filter((v) => v >= y0 && v <= y1);
+        for (const x of lineX) {
           const near = U.filter((u) => Math.abs(u[0] - x) <= LIM);
           if (near.length < 3) continue;
-          for (let y = y0; y <= y1; y += 1) {
+          for (const y of lineY) {
+            if (columns.some((c) => Math.hypot(c.x + c.w / 2 - x, c.y + c.d / 2 - y) < 2.5)) continue;
             let gain = 0;
             for (const u of near) { const dx = u[0] - x; const dy = u[1] - y; if (dx * dx + dy * dy <= R2) gain += 1; }
             if (gain >= 3) cands.push([gain, x, y]);
@@ -3389,7 +3394,25 @@ function layoutCore(input) {
         cands.sort((p, q) => q[0] - p[0]);
         for (let ci = 0; ci < cands.length && ci < 400; ci += 1) {
           const r = okAt(cands[ci][1], cands[ci][2]);
-          if (r) { best = { gain: cands[ci][0], r }; break; }
+          if (r && !stalls.some((st) => rectGap(r, st) < 0.3)) { best = { gain: cands[ci][0], r }; break; }   // 칸에 딱 붙은 틈 기둥은 빼기
+        }
+        if (!best) {
+          // 차선: 한 방향 줄에만 맞추되 칸에서 0.5m 넘게 떨어진 빈 땅(칸 사이 좁은 틈 제외)
+          const roomy = (r) => !stalls.some((st) => rectGap(r, st) < 0.5);
+          const c2 = [];
+          const push = (x, y) => {
+            if (columns.some((c) => Math.hypot(c.x + c.w / 2 - x, c.y + c.d / 2 - y) < 2.5)) return;
+            let gain = 0;
+            for (const u of U) { const dx = u[0] - x; const dy = u[1] - y; if (dx * dx + dy * dy <= R2) gain += 1; }
+            if (gain >= 3) c2.push([gain, x, y]);
+          };
+          for (const x of lineX) for (let y = y0; y <= y1; y += 0.5) push(x, y);
+          for (const y of lineY) for (let x = x0; x <= x1; x += 0.5) push(x, y);
+          c2.sort((p, q) => q[0] - p[0]);
+          for (let ci = 0; ci < c2.length && ci < 400; ci += 1) {
+            const r = okAt(c2[ci][1], c2[ci][2]);
+            if (r && roomy(r)) { best = { gain: c2[ci][0], r }; break; }
+          }
         }
         if (!best) break;
         const col = { x: round3(best.r.x), y: round3(best.r.y), w: cw, d: cd, phase: "column", filler: true };
@@ -3575,11 +3598,21 @@ function shiftRamp(ramp, spec, plate) {
 function buildOpenings(input, plate, ramp, entranceMode) {
   if (entranceMode === "integrated") {
     const width = ramp.width;
+    // (2026-11-29) 외부 U자·180°: 들어가는 다리(in)·나오는 다리(out) 입구에 각각 — 예전엔 둘 다 램프 가운데라 입구가 안 맞았다
+    let mouths = [];
+    if ((ramp.placement || "internal") === "external" && !(ramp.modules && ramp.modules.length)) {
+      try { mouths = (rampShape(ramp, plate).mouths || []).filter((m) => m && m.lip && !m.exterior); } catch (e) { mouths = []; }
+    }
+    const tOf = (kind) => {
+      const m = mouths.find((mm) => mm.role === kind);
+      if (!m) return ramp.t;
+      return ramp.edge === "s" || ramp.edge === "n" ? round3(m.lip.x + m.lip.w / 2) : round3(m.lip.y + m.lip.d / 2);
+    };
     return ["in", "out"].map((kind, index) => clampOpening({
       id: 100 + index,
       kind,
       edge: ramp.edge,
-      t: ramp.t,
+      t: tOf(kind),
       width,
       linkedRamp: ramp.id,
     }, plate));
@@ -4928,6 +4961,11 @@ function buildArrows(plate, aisles, openings, ramp, dir, both) {
     if (internal && opening.linkedRamp) return;
     const gate = edgePoint(opening.edge, opening.t, plate);
     const into = inwardPoint(opening, plate);
+    // 출구는 바깥으로(일체형 외부 U자·180°처럼 입구·출구가 따로 있을 때)
+    if (opening.kind === "out" && opening.linkedRamp && openings.some((o) => o.kind === "in" && o.linkedRamp === opening.linkedRamp && Math.abs((o.t ?? 0) - (opening.t ?? 0)) > 1)) {
+      segments.push({ x1: into.x, y1: into.y, x2: gate.x, y2: gate.y, arrow: true, phase: "arrow" });
+      return;
+    }
     segments.push({ x1: gate.x, y1: gate.y, x2: into.x, y2: into.y, arrow: true, phase: "arrow" });
   });
   if (internal) {
@@ -4955,7 +4993,9 @@ function buildArrows(plate, aisles, openings, ramp, dir, both) {
       segments.push({ x1: pts[i - 1].x, y1: pts[i - 1].y, x2: pts[i].x, y2: pts[i].y, arrow: true, phase: "arrow", onRamp: true, head: i === n - 1 });
     }
   }
-  if (ramp.placement === "external") {
+  // 외부 U자·180°: 들어가는 다리·나오는 다리 출입구 화살표로 충분(가운데 화살표는 칸 쪽을 가리켜 헷갈림)
+  const outerLoop = ramp.placement === "external" && ["outer9090", "outer180"].includes(ramp.form) && !(ramp.modules && ramp.modules.length);
+  if (ramp.placement === "external" && !outerLoop) {
     const box = rampFootprint(ramp, plate);
     const outer = centerOf(box);
     const inner = edgePoint(ramp.edge, ramp.t, plate);
@@ -5100,7 +5140,7 @@ export function countOverlaps(result, cores, rampBoxes, plate) {
   count += closeHits(columns, rampBoxes, minClear);
   count += pairHits(aisles, cores);
   // 진입·도착 차로(approach)는 램프 입구에 붙어 이어지는 길이라 램프 입구와 겹쳐도 됨
-  count += pairHits(aisles.filter((a) => a.role !== "approach"), rampBoxes);
+  count += pairHits(aisles.filter((a) => a.role !== "approach" && a.role !== "entry"), rampBoxes);
   count += pairHits(cores, rampBoxes);
   count += pairHits(cores, cores, true);
   return count;
