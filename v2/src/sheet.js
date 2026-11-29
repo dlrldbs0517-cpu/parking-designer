@@ -1,10 +1,10 @@
-import { chargerRect } from "./stallMarks.js?v=398";
+import { chargerRect } from "./stallMarks.js?v=400";
 import {
   AISLE, FLOOR_H, RAMP_SLOPE_STRAIGHT, coreInterior, coreInteriorOf, pickCoreDoorSide,
   rampFootprint, siteMarginsOf, stairCoreInterior,
-} from "./layout.js?v=398";
-import { buildChain, slopePlan } from "./rampModules.js?v=398";
-import { polygonFromPlate } from "./polygon.js?v=398";
+} from "./layout.js?v=400";
+import { buildChain, slopePlan } from "./rampModules.js?v=400";
+import { polygonFromPlate } from "./polygon.js?v=400";
 
 const EDGE = { n: "북", e: "동", s: "남", w: "서" };
 
@@ -95,6 +95,14 @@ export function renderSheet(paint, state, info, floorIndex) {
 
   const xs = state.gridX?.length ? state.gridX : uniqueSorted([0, plate.width]);
   const ys = state.gridY?.length ? state.gridY : uniqueSorted([0, plate.depth]);
+  // 차로(연한 색)·보행 통로(연한 파랑) — 칸만 떠 보이지 않게
+  (state.aisles || []).forEach((a) => {
+    paint.fill(xOf(a.x), yOf(a.y + a.d), a.w * scale, a.d * scale, "#f4ecdd");
+  });
+  (state.walkways || []).forEach((w) => {
+    paint.fill(xOf(w.x), yOf(w.y + w.d), w.w * scale, w.d * scale, "rgba(147,197,253,0.4)");
+    paint.strokeRect(xOf(w.x), yOf(w.y + w.d), w.w * scale, w.d * scale, "#3b82f6", 0.8, true);
+  });
   // 기둥 중심선(그리드): 1점쇄선 + 끝에 원 안 번호(도면 표기)
   const GRID_DASH = [14, 3, 2, 3];
   const GRID_C = "#8a94a0";
@@ -111,6 +119,18 @@ export function renderSheet(paint, state, info, floorIndex) {
     paint.bubble(xOf(0) - ext - BR, py, BR, `Y${index + 1}`, 10, "#333");
   });
 
+  // (2026-11-29) 글자 폭 대충 재기(한글 ≈ 1.0em, 그 외 ≈ 0.58em) — 칸·코어 안에 맞게 줄이거나 흰 바탕을 깔 때
+  const textW = (str, size) => [...String(str)].reduce((t, ch) => t + (/[\u3131-\uD79D]/.test(ch) ? 1.0 : 0.58), 0) * size;
+  const fitText = (cx, cy, str, maxW, maxH, size, color) => {
+    const fs = Math.min(size, maxH * 0.6, maxW / Math.max(1, textW(str, 1)) * 0.9);
+    if (fs < 5) return;
+    paint.text(cx - textW(str, fs) / 2, cy + fs * 0.35, str, fs, color);
+  };
+  const boxedText = (x, y, str, size, color) => {
+    paint.fill(x - 2, y - size, textW(str, size) + 4, size + 4, "rgba(255,255,255,0.92)");
+    paint.text(x, y, str, size, color);
+  };
+  const stallPx = 2.5 * scale;
   state.stalls.forEach((stall, index) => {
     const type = stall.parallel || stall.type === "parallel" ? "parallel" : (stall.type || "general");
     const fill = type === "disabled" ? "rgba(59,130,246,0.28)"
@@ -120,14 +140,14 @@ export function renderSheet(paint, state, info, floorIndex) {
             : "rgba(247,244,238,0.9)";
     paint.fill(xOf(stall.x), yOf(stall.y + stall.d), stall.w * scale, stall.d * scale, fill);
     paint.strokeRect(xOf(stall.x), yOf(stall.y + stall.d), stall.w * scale, stall.d * scale, type === "extended" ? "#15803d" : "#222", type === "extended" ? 2.4 : 1);
-    paint.text(xOf(stall.x + stall.w / 2) - 8, yOf(stall.y + stall.d / 2) + 4, String(index + 1), 11, "#222");
+    fitText(xOf(stall.x + stall.w / 2), yOf(stall.y + stall.d / 2), String(index + 1), stall.w * scale, stall.d * scale, 11, "#222");
     if (type === "eco") { const r = chargerRect(stall); paint.fill(xOf(r.x), yOf(r.y + r.d), r.w * scale, r.d * scale, "#111"); }
   });
   state.columns.forEach((column, index) => {
     const sizeW = column.w || 0.5;
     const sizeD = column.d || sizeW;
     paint.fill(xOf(column.x), yOf(column.y + sizeD), sizeW * scale, sizeD * scale, "#222");
-    if (index < 80) paint.text(xOf(column.x) - 4, yOf(column.y) - 4, `C${index + 1}`, 9, "#111");
+    if (index < 80 && stallPx >= 26) paint.text(xOf(column.x) - 4, yOf(column.y) - 4, `C${index + 1}`, 8, "#555");   // 작게 줄인 도면에선 기둥 번호 생략(칸 번호와 겹침)
   });
   let stairNo = 0;
   (state.cores || (state.core ? [state.core] : [])).forEach((core, index) => {
@@ -151,11 +171,11 @@ export function renderSheet(paint, state, info, floorIndex) {
     if (interior) {
       (interior.elevators || []).forEach((el) => {
         paint.strokeRect(xOf(el.x), yOf(el.y + el.d), el.w * scale, el.d * scale, "#111", 1.2);
-        paint.text(xOf(el.x + el.w / 2) - 8, yOf(el.y + el.d / 2), el.label || "EL", 9, "#111");
+        fitText(xOf(el.x + el.w / 2), yOf(el.y + el.d / 2), el.label || "EL", el.w * scale, el.d * scale, 9, "#111");
       });
       (interior.stairs || (interior.stair ? [interior.stair] : [])).forEach((st) => {
         paint.strokeRect(xOf(st.x), yOf(st.y + st.d), st.w * scale, st.d * scale, "#333", 1.2);
-        paint.text(xOf(st.x + st.w / 2) - 10, yOf(st.y + st.d / 2), "계단", 9, "#333");
+        fitText(xOf(st.x + st.w / 2), yOf(st.y + st.d / 2), "계단", st.w * scale, st.d * scale, 9, "#333");
       });
       if (interior.door) {
         const d = interior.door;
@@ -176,7 +196,10 @@ export function renderSheet(paint, state, info, floorIndex) {
     } else if (building) {
       name = `${building.name} 코어`;
     }
-    paint.text(xOf(core.x + core.w / 2) - 22, yOf(core.y + core.d / 2), name, 12, "#111");
+    // 안에 승강기·계단이 있으면 이름은 코어 위쪽 바깥에(흰 바탕)
+    if (interior && ((interior.elevators || []).length || (interior.stairs || (interior.stair ? [interior.stair] : [])).length)) {
+      boxedText(xOf(core.x + core.w / 2) - textW(name, 11) / 2, yOf(core.y + core.d) - 4, name, 11, "#111");
+    } else fitText(xOf(core.x + core.w / 2), yOf(core.y + core.d / 2), name, core.w * scale, core.d * scale, 12, "#111");
   });
   for (const ramp of state.ramps) {
     if (ramp.modules?.length) {
@@ -186,11 +209,15 @@ export function renderSheet(paint, state, info, floorIndex) {
           paint.strokeRect(xOf(r.x), yOf(r.y + r.d), r.w * scale, r.d * scale, "#111", 1.4);
         });
       });
+      // 램프 설명: 사슬 가운데에 흰 바탕 글자(칸·치수와 겹쳐도 읽히게), 짧게
       const label = moduleSlopeLabel(ramp, plate) || "";
-      const mid = chain.modules[0]?.start || { x: ramp.x, y: ramp.y };
-      paint.text(xOf(mid.x) - 40, yOf(mid.y) - 8, "모듈 램프", 11, "#111");
-      paint.text(xOf(mid.x) - 80, yOf(mid.y) + 10, label.slice(0, 56), 10, "#111");
-      if (label.length > 56) paint.text(xOf(mid.x) - 80, yOf(mid.y) + 24, label.slice(56, 112), 10, "#111");
+      const rects = chain.modules.flatMap((m) => m.rects || []);
+      const bx0 = Math.min(...rects.map((r) => r.x)); const bx1 = Math.max(...rects.map((r) => r.x + r.w));
+      const by0 = Math.min(...rects.map((r) => r.y)); const by1 = Math.max(...rects.map((r) => r.y + r.d));
+      const cx = xOf((bx0 + bx1) / 2); const cy = yOf((by0 + by1) / 2);
+      const parts = label.split(" · ").filter(Boolean);
+      const lines2 = ["램프"].concat(parts.length > 3 ? [parts.slice(0, 2).join(" · "), parts.slice(2).join(" · ")] : [parts.join(" · ")]);
+      lines2.forEach((ln, li) => { const fs = li ? 8 : 10; boxedText(cx - textW(ln, fs) / 2, cy - 6 + li * 11, ln, fs, "#111"); });
       continue;
     }
     const box = rampFootprint(ramp, plate);
@@ -283,7 +310,7 @@ export function renderSheet(paint, state, info, floorIndex) {
     ["배치 대수", `${info.placed}대`],
     ["지하층", `${info.floors}층`],
     ["축척", `1:${Math.round((1 / scale) * 1000)}`],
-    ["날짜", info.checkedOn || ""],
+    ["날짜", (() => { const d = new Date(); const z = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`; })()],
   ];
   lines.forEach((line, index) => {
     const y = boxY + 24 + index * 22;

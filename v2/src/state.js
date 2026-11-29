@@ -1,5 +1,5 @@
-import { calculateDemand, emptyDemand } from "./demand.js?v=398";
-import { stallRuleTargets } from "./stallTypes.js?v=398";
+import { calculateDemand, emptyDemand } from "./demand.js?v=400";
+import { stallRuleTargets } from "./stallTypes.js?v=400";
 import {
   basementCount,
   bestLayoutFor,
@@ -27,7 +27,7 @@ import {
   stairCoreInterior,
   towerBlockRects,
   towerTransferNotes,
-} from "./layout.js?v=398";
+} from "./layout.js?v=400";
 import {
   addModule as chainAddModule,
   applyPlateMeta,
@@ -41,7 +41,7 @@ import {
   slopePlan,
   analyzeOnPlate,
   buildChain,
-} from "./rampModules.js?v=398";
+} from "./rampModules.js?v=400";
 import {
   normalizePolygon,
   outsideBlockRects,
@@ -50,7 +50,7 @@ import {
   polygonFromPlate,
   rectPolygon,
   validatePolygon,
-} from "./polygon.js?v=398";
+} from "./polygon.js?v=400";
 
 export const state = {
   step: 1,
@@ -419,6 +419,14 @@ export function ensureModules(ramp, plate) {
     Math.max(1, Number(state.metrics?.stalls) || 50),
   ));
   let next = ramp;
+  // (2026-11-29) 외부 회전형(U자 90·직선·90, 180° 나선, 외곽 회전)은 모듈 사슬로 못 바꾼다 — 바꾸면 내부 직선+회전으로
+  // 뭉개져 외부 램프가 사라졌다. 옛 형태 그대로 엔진에 넘긴다(엔진이 rampShape로 처리).
+  const form = ramp.form || state.rampForm;
+  if ((ramp.placement || state.rampPlacement) === "external" && ["outer9090", "outer180", "spiral"].includes(form)
+    && (!Array.isArray(ramp.modules) || !ramp.modules.length)) {
+    const { modules, x, y, heading, ...rest } = ramp;
+    return { ...rest, placement: "external", form };
+  }
   if (!Array.isArray(ramp.modules) || !ramp.modules.length) {
     let shape = null;
     try { shape = rampShape(ramp, plate); } catch (e) { shape = null; }
@@ -1767,6 +1775,12 @@ export function moveRampFree(id, x, y, { live = false } = {}) {
   const index = state.ramps.findIndex((item) => item.id === id);
   if (index < 0 || !state.plate) return;
   let cur = ensureModules(state.ramps[index], state.plate);
+  // 외부 회전형(옛 형태, 모듈 없음): 도로 변을 따라 위치만 옮김
+  if (!Array.isArray(cur.modules) || !cur.modules.length) {
+    const edge = cur.edge || state.roadEdge || "s";
+    moveRamp(id, edge, edge === "s" || edge === "n" ? x : y);
+    return;
+  }
   const m = siteMarginsOf(state.plate);
   const W = state.plate.width;
   const D = state.plate.depth;
@@ -1799,6 +1813,7 @@ export function rotateSelectedRamp(quarter = 1) {
   if (!selected || !state.plate) return;
   const index = state.ramps.findIndex((item) => item.id === selected.id);
   let cur = ensureModules(selected, state.plate);
+  if (!Array.isArray(cur.modules) || !cur.modules.length) return;   // 외부 회전형은 돌리기 없음
   cur = chainRotateRamp(cur, quarter);
   const legal = Number(state.plate.legalStalls) || 0;
   const { ramp: synced } = applyPlateMeta(cur, state.plate, { legalStalls: legal });
@@ -1813,6 +1828,7 @@ export function editRampModules(action, payload = {}) {
   if (!selected || !state.plate) return;
   const index = state.ramps.findIndex((item) => item.id === selected.id);
   let cur = ensureModules(selected, state.plate);
+  if (!Array.isArray(cur.modules) || !cur.modules.length) return;   // 외부 회전형은 모듈 편집 없음
   const after = state.selection?.module != null ? state.selection.module : null;
   if (action === "addStraight") cur = chainAddModule(cur, "straight", null, after);
   else if (action === "addTurnL") cur = chainAddModule(cur, "turn", "L", after);
@@ -1851,6 +1867,7 @@ export function editRampModules(action, payload = {}) {
 export function rampModuleInfo(ramp = selectedRamp()) {
   if (!ramp || !state.plate) return null;
   const cur = ensureModules(ramp, state.plate);
+  if (!Array.isArray(cur.modules) || !cur.modules.length) return null;   // 외부 회전형(옛 형태): 모듈 정보 없음
   const legal = Number(state.plate.legalStalls) || Number(state.demand?.required) || 0;
   const opts = { floorHeight: state.floorHeight || state.plate.floorHeight || 3.2, legalStalls: legal };
   const plan = slopePlan(cur, opts);

@@ -1,4 +1,4 @@
-import { assignStallTypes, tallyStallTypes, stallRuleTargets } from "./stallTypes.js?v=398";
+import { assignStallTypes, tallyStallTypes, stallRuleTargets } from "./stallTypes.js?v=400";
 import {
   externalBend9090Shape,
   externalCurve90Shape,
@@ -8,14 +8,14 @@ import {
   rampFormOf,
   rampsForLevel,
   spiralRampShape,
-} from "./rampForms.js?v=398";
-import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=398";
+} from "./rampForms.js?v=400";
+import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=400";
 import {
   analyzeOnPlate,
   slopePlan,
   usesModuleLayout,
   buildChain,
-} from "./rampModules.js?v=398";
+} from "./rampModules.js?v=400";
 import {
   polygonFromPlate,
   rectPolygon,
@@ -23,7 +23,7 @@ import {
   outsideBlockRects,
   isRectangularPlate,
   insetPolygon,
-} from "./polygon.js?v=398";
+} from "./polygon.js?v=400";
 
 export {
   lowerFloorRamp,
@@ -33,8 +33,8 @@ export {
   spiralRampShape,
   externalBend9090Shape,
   externalUTurn180Shape,
-} from "./rampForms.js?v=398";
-export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=398";
+} from "./rampForms.js?v=400";
+export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=400";
 
 /** 모듈 사슬 램프의 평면 분석(legacy 동등이면 null). */
 function moduleSiteOf(ramp, plate, blocks = []) {
@@ -5099,7 +5099,8 @@ export function countOverlaps(result, cores, rampBoxes, plate) {
   }
   count += closeHits(columns, rampBoxes, minClear);
   count += pairHits(aisles, cores);
-  count += pairHits(aisles, rampBoxes);
+  // 진입·도착 차로(approach)는 램프 입구에 붙어 이어지는 길이라 램프 입구와 겹쳐도 됨
+  count += pairHits(aisles.filter((a) => a.role !== "approach"), rampBoxes);
   count += pairHits(cores, rampBoxes);
   count += pairHits(cores, cores, true);
   return count;
