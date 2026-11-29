@@ -1,23 +1,23 @@
-import { CLEAR_HEIGHT, SLAB_T, clearHeightOf, requiredClearHeight, minStraightRampLength, rampPositionCheck, rampShape, rampTransitions, recommendCoreCells, stallsPerBay, edgeGap, coreGridLines, rampKeepOut, coreSpecOf, coreSpecFit, pickCoreDoorSide } from "./layout.js?v=401";
-import { housingAreaDivisor, uses, zoneFactors, zoneUseStatus } from "./parkingRules.js?v=401";
-import { drawThumb, invalidatePlanFit, mountPlan } from "./plan.js?v=401";
-import { stallRuleTargets } from "./stallTypes.js?v=401";
+import { CLEAR_HEIGHT, SLAB_T, clearHeightOf, requiredClearHeight, minStraightRampLength, rampPositionCheck, rampShape, rampTransitions, recommendCoreCells, stallsPerBay, edgeGap, coreGridLines, rampKeepOut, coreSpecOf, coreSpecFit, pickCoreDoorSide } from "./layout.js?v=405";
+import { housingAreaDivisor, uses, zoneFactors, zoneUseStatus } from "./parkingRules.js?v=405";
+import { drawThumb, invalidatePlanFit, mountPlan } from "./plan.js?v=405";
+import { stallRuleTargets } from "./stallTypes.js?v=405";
 import {
   plateDimsFromPolygon, presetChamferRect, presetL, presetTrapezoid, presetU,
   rectPolygon, validatePolygon, normalizePolygon, offsetPolygon, polygonArea, edgeLengths,
-} from "./polygon.js?v=401";
-import { eumLandUrl, localizer, lookupZoning, lookupZoningAt, outerRings, parcelAt, regionFromAddress, roadAccess } from "./zoning.js?v=401";
-import { openSketch, closeSketch, sketchOpen } from "./sketch.js?v=401";
-import { addBuilding, addCore, addStairCore, applyVariant, autoPlaceCore, buildingOfCore, clearParkPolygon, coreLabel, currentStallRules, demandResult, editRampModules, emit, generatePlate, loadReference, optimizeLayout, parseSpans, placeOverlapExample, placeSplitExample, pinLowerRampOverrides, preparePlateShell, readyFor3d, issueGroups, rampFallback, rampModuleInfo, recommendLayouts, removeBuilding, removeSelection, rotateSelectedRamp, totalStallShortages, gridCombos, adoptGridResults, axisGridCandidates, applyGridChoice, setGridOptions, gridKeyNow, snapAllCores, centeredGrid, setCoreSize, placeCoreNow, addCoreSized, setCoreSpec, deleteCoreAt, setCoreDoor, previewCoreSized, selectCore, selectItem, selectedOpening, selectedRamp, setParkPolygon, setReveal, setSiteType, setStep, setTool, state, subscribe, summary, syncPlateMeta, updateBuilding, updateCore, updateCoreArea, updateEntranceWidth, updateRampSize, updateSiteMargins, plateFromState, rebuildLayout } from "./state.js?v=401";
+} from "./polygon.js?v=405";
+import { eumLandUrl, localizer, lookupZoning, lookupZoningAt, outerRings, parcelAt, regionFromAddress, roadAccess } from "./zoning.js?v=405";
+import { openSketch, closeSketch, sketchOpen } from "./sketch.js?v=405";
+import { addBuilding, addCore, addStairCore, applyVariant, autoPlaceCore, buildingOfCore, clearParkPolygon, coreLabel, currentStallRules, demandResult, editRampModules, emit, generatePlate, loadReference, optimizeLayout, parseSpans, placeOverlapExample, placeSplitExample, pinLowerRampOverrides, preparePlateShell, readyFor3d, issueGroups, rampFallback, rampModuleInfo, recommendLayouts, removeBuilding, removeSelection, rotateSelectedRamp, totalStallShortages, gridCombos, adoptGridResults, axisGridCandidates, applyGridChoice, setGridOptions, gridKeyNow, snapAllCores, centeredGrid, setCoreSize, placeCoreNow, addCoreSized, setCoreSpec, deleteCoreAt, setCoreDoor, previewCoreSized, selectCore, selectItem, selectedOpening, selectedRamp, setParkPolygon, setReveal, setSiteType, setStep, setTool, state, subscribe, summary, syncPlateMeta, updateBuilding, updateCore, updateCoreArea, updateEntranceWidth, updateRampSize, updateSiteMargins, plateFromState, rebuildLayout } from "./state.js?v=405";
 let lastFitSlide = 0;   // 평면 카메라 맞춤을 마지막으로 한 단계
 
 // 시트·DXF·주변지도는 클릭 시에만 불러 초기 로딩을 줄인다.
 let sheetMod = null;
 let dxfMod = null;
 let contextMod = null;
-const loadSheet = () => (sheetMod ||= import("./sheet.js?v=401"));
-const loadDxf = () => (dxfMod ||= import("./dxfExport.js?v=401"));
-const loadContext = () => (contextMod ||= import("./context.js?v=401"));
+const loadSheet = () => (sheetMod ||= import("./sheet.js?v=405"));
+const loadDxf = () => (dxfMod ||= import("./dxfExport.js?v=405"));
+const loadContext = () => (contextMod ||= import("./context.js?v=405"));
 async function closeContext() {
   const m = await loadContext();
   return m.closeContext();
@@ -369,7 +369,7 @@ async function rescoreGridsForCores() {
   const idx = opts.map((_, i) => i);
   const n = Math.max(1, Math.min(idx.length, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=401", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=405", import.meta.url), { type: "module" }));
   const ch = Array.from({ length: n }, () => []);
   idx.forEach((i, k) => ch[k % n].push(i));
   const key = coresKey();
@@ -461,7 +461,7 @@ let workerSeq = 0;
 function runInWorker(op, args = []) {
   return new Promise((resolve, reject) => {
     try {
-      if (!worker) worker = new Worker(new URL("./worker.js?v=401", import.meta.url), { type: "module" });
+      if (!worker) worker = new Worker(new URL("./worker.js?v=405", import.meta.url), { type: "module" });
     } catch (error) { reject(error); return; }
     const id = ++workerSeq;
     let snap;
@@ -502,7 +502,7 @@ async function searchGridsParallel() {
   snap0.variants = []; snap0.stalls = [];
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=401", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=405", import.meta.url), { type: "module" }));
   const runBatch = async (combos) => {
     const chunks = Array.from({ length: n }, () => []);
     combos.forEach((c, i) => chunks[i % n].push(c));
@@ -568,7 +568,7 @@ async function recommendParallel() {
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   const snap = structuredClone(state);
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=401", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=405", import.meta.url), { type: "module" }));
   const runBatch = async (combos) => {
     const chunks = Array.from({ length: n }, () => []);
     combos.forEach((c, i) => chunks[i % n].push(c));
@@ -1152,7 +1152,7 @@ async function searchCoreSpot(W, D) {
   snap.variants = []; snap.stalls = [];
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=401", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=405", import.meta.url), { type: "module" }));
   const runSpots = async (list, full = false, lite = false) => {
     if (!list.length) return [];
     const ch = Array.from({ length: n }, () => []);
@@ -1234,6 +1234,8 @@ async function searchCoreSpot(W, D) {
   } finally { stopGridPool(); }
 }
 $("core-resize2")?.addEventListener("click", () => setCoreSize($("core-w2").value, $("core-d2").value));
+// 코어 안쪽 패널에서 바로 크기 고치기(값을 바꾸고 칸을 벗어나거나 Enter)
+["core-size-w", "core-size-d"].forEach((id) => $(id)?.addEventListener("change", () => setCoreSize($("core-size-w").value, $("core-size-d").value)));
 $("core-size-chips")?.addEventListener("click", (e) => {
   const b = e.target.closest("button[data-w]");
   if (!b) return;
@@ -1366,6 +1368,7 @@ function renderCoreSection() {
   const sp = coreSpecOf(core, side);
   $("core-detail-title").textContent = `${coreLabel(core, state.coreIndex ?? 0)} 안쪽 (${Math.round(core.w * 10) / 10}×${Math.round(core.d * 10) / 10}m)${core.spec ? "" : " · 자동 크기"}`;
   const put = (id, v) => { const el = $(id); if (el && document.activeElement !== el) el.value = String(Math.round(v * 100) / 100); };
+  put("core-size-w", core.w); put("core-size-d", core.d);
   if (document.activeElement !== $("core-elev-n")) $("core-elev-n").value = String(sp.elevCount);
   if (document.activeElement !== $("core-stair-n")) $("core-stair-n").value = String(sp.stairCount);
   put("core-elev-w", sp.elevW); put("core-elev-d", sp.elevD); put("core-stair-w", sp.stairW); put("core-stair-d", sp.stairD);
@@ -1693,7 +1696,7 @@ function playBuild() {
 
 async function ensureScene() {
   if (!sceneMount) {
-    sceneMount = import("./scene.js?v=401")
+    sceneMount = import("./scene.js?v=405")
       .then((module) => {
         const root = $("scene-root");
         if (!root) throw new Error("scene-root 없음");

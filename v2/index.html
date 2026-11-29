@@ -6,7 +6,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>주차장 설계</title>
-    <link rel="stylesheet" href="styles.css?v=401" />
+    <link rel="stylesheet" href="styles.css?v=405" />
     <script type="importmap">
       {
         "imports": {
@@ -637,6 +637,16 @@
             <h4 id="core-detail-title">코어</h4>
             <div class="split">
               <label>
+                코어 가로 (m)
+                <input id="core-size-w" type="number" min="3" max="30" step="0.1" />
+              </label>
+              <label>
+                코어 세로 (m)
+                <input id="core-size-d" type="number" min="3" max="30" step="0.1" />
+              </label>
+            </div>
+            <div class="split">
+              <label>
                 승강기 대수
                 <select id="core-elev-n"><option value="0">0대</option><option value="1">1대</option><option value="2">2대</option><option value="3">3대</option><option value="4">4대</option></select>
               </label>
@@ -850,7 +860,7 @@
         <button type="button" id="wizard-next" class="primary">다음</button>
       </nav>
       <select id="circulation" hidden><option value="ccw" selected>반시계</option></select>
-      <p class="note"><span class="hint">버전 2026-11-27 · r401</span></p>
+      <p class="note"><span class="hint">버전 2026-11-27 · r405</span></p>
     </aside>
     </div>
 
@@ -863,7 +873,7 @@
     <button id="plan-expand-hit" type="button" hidden>expand</button>
     <button id="collapse-plan" type="button" hidden>접기</button>
 
-    <script type="module" src="src/main.js?v=401"></script>
+    <script type="module" src="src/main.js?v=405"></script>
     <div id="busy" class="busy" hidden role="status" aria-live="polite">
       <div class="busy-box"><span class="spinner"></span><span id="busy-text">평면 만드는 중…</span><button type="button" id="busy-cancel" class="ghost tiny" hidden>취소</button></div>
     </div>

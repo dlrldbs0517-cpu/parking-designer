@@ -1,4 +1,4 @@
-import { assignStallTypes, tallyStallTypes, stallRuleTargets } from "./stallTypes.js?v=401";
+import { assignStallTypes, tallyStallTypes, stallRuleTargets } from "./stallTypes.js?v=405";
 import {
   externalBend9090Shape,
   externalCurve90Shape,
@@ -8,14 +8,14 @@ import {
   rampFormOf,
   rampsForLevel,
   spiralRampShape,
-} from "./rampForms.js?v=401";
-import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=401";
+} from "./rampForms.js?v=405";
+import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=405";
 import {
   analyzeOnPlate,
   slopePlan,
   usesModuleLayout,
   buildChain,
-} from "./rampModules.js?v=401";
+} from "./rampModules.js?v=405";
 import {
   polygonFromPlate,
   rectPolygon,
@@ -23,7 +23,7 @@ import {
   outsideBlockRects,
   isRectangularPlate,
   insetPolygon,
-} from "./polygon.js?v=401";
+} from "./polygon.js?v=405";
 
 export {
   lowerFloorRamp,
@@ -33,8 +33,8 @@ export {
   spiralRampShape,
   externalBend9090Shape,
   externalUTurn180Shape,
-} from "./rampForms.js?v=401";
-export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=401";
+} from "./rampForms.js?v=405";
+export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=405";
 
 /** 모듈 사슬 램프의 평면 분석(legacy 동등이면 null). */
 function moduleSiteOf(ramp, plate, blocks = []) {
@@ -3604,7 +3604,7 @@ function buildOpenings(input, plate, ramp, entranceMode) {
       try { mouths = (rampShape(ramp, plate).mouths || []).filter((m) => m && m.lip && !m.exterior); } catch (e) { mouths = []; }
     }
     const tOf = (kind) => {
-      const m = mouths.find((mm) => mm.role === kind);
+      const m = mouths.find((mm) => mm.role === (kind === "in" ? "out" : "in"));   // 진행 방향 반대(사용자 요청)
       if (!m) return ramp.t;
       return ramp.edge === "s" || ramp.edge === "n" ? round3(m.lip.x + m.lip.w / 2) : round3(m.lip.y + m.lip.d / 2);
     };

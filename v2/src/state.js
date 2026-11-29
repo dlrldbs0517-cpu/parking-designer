@@ -1,5 +1,5 @@
-import { calculateDemand, emptyDemand } from "./demand.js?v=401";
-import { stallRuleTargets } from "./stallTypes.js?v=401";
+import { calculateDemand, emptyDemand } from "./demand.js?v=405";
+import { stallRuleTargets } from "./stallTypes.js?v=405";
 import {
   basementCount,
   bestLayoutFor,
@@ -27,7 +27,7 @@ import {
   stairCoreInterior,
   towerBlockRects,
   towerTransferNotes,
-} from "./layout.js?v=401";
+} from "./layout.js?v=405";
 import {
   addModule as chainAddModule,
   applyPlateMeta,
@@ -41,7 +41,7 @@ import {
   slopePlan,
   analyzeOnPlate,
   buildChain,
-} from "./rampModules.js?v=401";
+} from "./rampModules.js?v=405";
 import {
   normalizePolygon,
   outsideBlockRects,
@@ -50,7 +50,7 @@ import {
   polygonFromPlate,
   rectPolygon,
   validatePolygon,
-} from "./polygon.js?v=401";
+} from "./polygon.js?v=405";
 
 export const state = {
   step: 1,
@@ -152,6 +152,7 @@ export function subscribe(listener) {
 }
 
 export function emit() {
+  try { alignedOpenings(); } catch (e) { /* 출입구 맞춤 실패는 무시 */ }   // 외부 U자·180° 출입구를 다리 위치에
   listeners.forEach((listener) => listener());
 }
 
@@ -1884,14 +1885,39 @@ function outerMouthT(ramp, kind) {
   if (Array.isArray(ramp.modules) && ramp.modules.length) return null;
   let sh = null;
   try { sh = rampShape({ ...ramp, form }, { ...state.plate, rampForm: form }); } catch (e) { return null; }
-  const m = (sh && sh.mouths || []).find((mm) => mm.role === kind && mm.lip);
+  // 진행 방향: 반대 다리로 들어가 반대 다리로 나옴(2026-11-29 사용자 요청 — 예전 방향의 반대)
+  const want = kind === "in" ? "out" : "in";
+  const m = (sh && sh.mouths || []).find((mm) => mm.role === want && mm.lip);
   if (!m) return null;
   const ns = ramp.edge === "s" || ramp.edge === "n";
   return Math.round((ns ? m.lip.x + m.lip.w / 2 : m.lip.y + m.lip.d / 2) * 1000) / 1000;
 }
 
+/** (2026-11-29) 외부 U자·180° 램프가 붙은 벽 길이 밖으로 삐져나가지 않게 t를 당긴다. */
+function clampOuterRamps() {
+  if (!state.plate) return;
+  state.ramps.forEach((ramp, i) => {
+    const form = ramp.form || state.rampForm;
+    if ((ramp.placement || state.rampPlacement) !== "external" || !["outer9090", "outer180"].includes(form)) return;
+    if (Array.isArray(ramp.modules) && ramp.modules.length) return;
+    let sh = null;
+    try { sh = rampShape({ ...ramp, form }, { ...state.plate, rampForm: form }); } catch (e) { return; }
+    const pcs = (sh && sh.pieces && sh.pieces.length ? sh.pieces : [sh && sh.footprint]).filter(Boolean);
+    if (!pcs.length) return;
+    const ns = ramp.edge === "s" || ramp.edge === "n";
+    const lo = Math.min(...pcs.map((p) => (ns ? p.x : p.y)));
+    const hi = Math.max(...pcs.map((p) => (ns ? p.x + p.w : p.y + p.d)));
+    const along = ns ? state.plate.width : state.plate.depth;
+    let shift = 0;
+    if (hi - lo <= along) { if (lo < 0) shift = -lo; else if (hi > along) shift = along - hi; }
+    else shift = along / 2 - (lo + hi) / 2;   // 벽보다 넓으면 가운데에
+    if (Math.abs(shift) > 0.01) state.ramps[i] = { ...ramp, t: Math.round(((ramp.t ?? 0) + shift) * 1000) / 1000 };
+  });
+}
+
 /** 램프에 붙은 출입구를 실제 입구 다리에 맞춰 둔다(state.openings를 고쳐서 돌려줌). */
 function alignedOpenings() {
+  clampOuterRamps();
   state.openings.forEach((op, i) => {
     if (!op.linkedRamp) return;
     const ramp = state.ramps.find((r) => r.id === op.linkedRamp);
