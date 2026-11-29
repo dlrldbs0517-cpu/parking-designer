@@ -1,5 +1,5 @@
-import { calculateDemand, emptyDemand } from "./demand.js?v=381";
-import { stallRuleTargets } from "./stallTypes.js?v=381";
+import { calculateDemand, emptyDemand } from "./demand.js?v=398";
+import { stallRuleTargets } from "./stallTypes.js?v=398";
 import {
   basementCount,
   bestLayoutFor,
@@ -27,7 +27,7 @@ import {
   stairCoreInterior,
   towerBlockRects,
   towerTransferNotes,
-} from "./layout.js?v=381";
+} from "./layout.js?v=398";
 import {
   addModule as chainAddModule,
   applyPlateMeta,
@@ -41,7 +41,7 @@ import {
   slopePlan,
   analyzeOnPlate,
   buildChain,
-} from "./rampModules.js?v=381";
+} from "./rampModules.js?v=398";
 import {
   normalizePolygon,
   outsideBlockRects,
@@ -50,7 +50,7 @@ import {
   polygonFromPlate,
   rectPolygon,
   validatePolygon,
-} from "./polygon.js?v=381";
+} from "./polygon.js?v=398";
 
 export const state = {
   step: 1,
@@ -445,6 +445,7 @@ function ensureStateRamps() {
 function adopt(result, keepObjects) {
   state.stalls = result.stalls;
   state.aisles = result.aisles;
+  state.walkways = result.walkways || [];
   state.columns = result.columns;
   state.drives = result.drives;
   state.route = result.route;
@@ -492,6 +493,7 @@ export function refreshVariants(quick = false) {
     // 사용자가 찍은 램프 시작점은 엔진이 옮기지 않음
     lockRamp: Boolean(state.rampStartSet),
     lockCores: Boolean(state.coreSet),
+    onlySpecs: state.onlySpecs || null,
   });
 }
 
@@ -634,6 +636,7 @@ function seedAccess() {
 function clearParkingGeometry() {
   state.stalls = [];
   state.aisles = [];
+  state.walkways = [];
   state.columns = [];
   state.drives = [];
   state.route = null;
@@ -874,20 +877,39 @@ function bestValid(variants) {
   });
   return best;
 }
+/** 코어 없이 짠 배치에서 차로 경계선(코어를 줄에 맞춰 놓을 기준선) — 작업자에서 부름 */
+export function bandEdgesNoCore() {
+  const keep = state.cores;   // 이미 놓은 코어는 그대로(새 코어만 빼고 짬)
+  state.coreSet = true;
+  const xs = new Set(); const ys = new Set();
+  try {
+    refreshVariants(true);
+    (state.variants || []).filter((v) => v.metrics && v.metrics.stalls > 0)
+      .sort((p, q) => q.metrics.stalls - p.metrics.stalls).slice(0, 2)
+      .forEach((v) => (v.aisles || []).forEach((a) => {
+        if (a.w >= a.d) { ys.add(Math.round(a.y * 10) / 10); ys.add(Math.round((a.y + a.d) * 10) / 10); }
+        if (a.d >= a.w) { xs.add(Math.round(a.x * 10) / 10); xs.add(Math.round((a.x + a.w) * 10) / 10); }
+      }));
+  } catch (e) { /* 없음 */ }
+  state.cores = keep;
+  state.gridResults = [{ xs: [...xs], ys: [...ys] }];
+}
 /** 새 코어 후보 자리들을 빠르게 계산해 점수(작업자 여러 개가 나눠서 부름). state.cores = 이미 놓은 코어들 */
-export function scoreCoreSpots(cands) {
+export function scoreCoreSpots(cands, full = false, lite = false) {
   const others = (state.cores || []).slice();
+  state.onlySpecs = lite ? [0, 1] : null;   // 가볍게: 방향마다 한 안씩만
   const out = [];
   (cands || []).forEach((c) => {
     state.cores = others.concat([{ ...c, kind: "building", grid: true }]);
     state.coreSet = true;
     try {
-      refreshVariants(true);
+      refreshVariants(!full);
       const b = bestValid(state.variants);
       if (b) out.push({ x: c.x, y: c.y, score: b.score, stalls: b.v.metrics.stalls || 0, valid: Boolean(b.v.metrics.valid) });
     } catch (e) { /* 이 자리는 건너뜀 */ }
   });
   state.cores = others;
+  state.onlySpecs = null;
   state.gridResults = out;
 }
 /** 조합들을 빠르게 계산해 점수(작업자 여러 개가 나눠서 부름) */
@@ -1000,6 +1022,33 @@ export function snapAllCores() {
   });
   syncCore();
 }
+/** 놓은 코어(크기·대략 자리 그대로) 기준으로 격자 후보들을 다시 계산 — 작업자에서 부름. args: [격자 번호들] */
+export function scoreGridsWithCores(idxs) {
+  const base = { ...state.plate };
+  const keepCores = state.cores.map((c) => ({ ...c }));
+  const out = [];
+  (idxs || []).forEach((i) => {
+    const opt = state.gridOptions && state.gridOptions[i];
+    if (!opt) return;
+    state.plate = { ...base, spansX: opt.cx.seq.slice(), spansY: opt.cy.seq.slice() };
+    // 코어를 지금 자리 그대로 / 새 격자 줄에 맞춘 자리 — 둘 다 해 보고 나은 쪽
+    let pick = null;
+    [false, true].forEach((snapIt) => {
+      state.cores = keepCores.map((c) => ({ ...c }));
+      try {
+        if (snapIt) snapAllCores();
+        state.coreSet = true;
+        refreshVariants(true);
+        const b = bestValid(state.variants);
+        if (b && (!pick || b.score > pick.score)) pick = { score: b.score, stalls: b.v.metrics.stalls || 0, valid: Boolean(b.v.metrics.valid), cores: state.cores.map((c) => ({ x: c.x, y: c.y, w: c.w, d: c.d })) };
+      } catch (e) { /* 건너뜀 */ }
+    });
+    if (pick) out.push({ i, stalls: pick.stalls, valid: pick.valid, cores: pick.cores });
+  });
+  state.plate = base;
+  state.cores = keepCores;
+  state.gridResults = out;
+}
 /** 코어 단계에서 기둥 격자 후보 i번을 고름 → 평면 격자 바꾸고 코어를 새 격자 칸에 맞춤 */
 export function applyGridChoice(i) {
   const opt = state.gridOptions && state.gridOptions[i];
@@ -1009,9 +1058,14 @@ export function applyGridChoice(i) {
   state.spansY = opt.cy.seq.join(", ");
   state.plate = { ...state.plate, spansX: opt.cx.seq.slice(), spansY: opt.cy.seq.slice() };
   // 그 격자에서 대수가 잘 나온 코어 자리로 옮겨 놓고(코어 수가 같을 때) 격자 칸에 맞춤 — 그다음 사용자가 옮길 수 있음
-  const sameSize = opt.cores && opt.cores.length === state.cores.length
+  // 놓은 코어 기준으로 다시 계산해 둔 자리가 있으면 그 자리(크기 그대로)
+  const wc = state.corePlaced && opt.withCore && opt.withCore.cores;
+  const sameSize = !state.corePlaced && opt.cores && opt.cores.length === state.cores.length
     && opt.cores.every((c, k) => Math.abs(c.w - state.cores[k].w) < 0.05 && Math.abs(c.d - state.cores[k].d) < 0.05);
-  if (sameSize) {
+  if (wc && wc.length === state.cores.length) {
+    state.cores = wc.map((c, k) => ({ ...state.cores[k], x: c.x, y: c.y }));
+    syncCore();
+  } else if (sameSize) {
     state.cores = opt.cores.map((c, i) => ({ ...state.cores[i], x: c.x, y: c.y, w: c.w, d: c.d }));
     syncCore();   // 엔진이 이미 격자에 맞춘 자리
   } else snapAllCores();

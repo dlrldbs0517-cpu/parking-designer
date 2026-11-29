@@ -1,19 +1,19 @@
 const stairsOf = (it) => (it ? (it.stairs || (it.stair ? [it.stair] : [])) : []);
-import { chargerRect, boltPoints } from "./stallMarks.js?v=381";
+import { chargerRect, boltPoints } from "./stallMarks.js?v=398";
 import {
   coreInterior, edgePoint, pickCoreDoorSide, pickEdge, rampFootprint, rampShape,
   rampsForLevel, siteMarginsOf, stairCoreInterior, coreInteriorOf, rampOutsidePlate, coreGridLines, rampKeepOut,
-} from "./layout.js?v=381";
+} from "./layout.js?v=398";
 import {
   analyzeOnPlate, buildChain, slopePlan, usesModuleLayout,
-} from "./rampModules.js?v=381";
+} from "./rampModules.js?v=398";
 import {
   polygonFromPlate, snapPoint, edgeLengths, polygonArea,
-} from "./polygon.js?v=381";
+} from "./polygon.js?v=398";
 import {
   emit, moveLowerRamp, moveOpening, moveRamp, moveRampFree, placeOpening, placeRamp,
   selectCore, selectItem, setParkPolygon, state, subscribe, updateCore,
-} from "./state.js?v=381";
+} from "./state.js?v=398";
 
 const camera = { x: 0, y: 0, scale: 12 };
 let fittedKey = "";
@@ -104,6 +104,22 @@ export function mountPlan(canvas) {
       if (!shown(phase)) return;
       ctx.fillRect(aisle.x, aisle.y, aisle.w, aisle.d);
     });
+
+    // 보행 통로(코어 문 ↔ 차로): 연한 파랑 + 점선
+    (state.walkways || []).forEach((w) => {
+      ctx.fillStyle = "rgba(147, 197, 253, 0.45)";
+      ctx.fillRect(w.x, w.y, w.w, w.d);
+      ctx.save();
+      ctx.strokeStyle = "#3b82f6";
+      ctx.lineWidth = 1 / camera.scale;
+      ctx.setLineDash([4 / camera.scale, 3 / camera.scale]);
+      ctx.strokeRect(w.x, w.y, w.w, w.d);
+      ctx.restore();
+    });
+    if ((state.walkways || []).length) {
+      const big = state.walkways.reduce((a, b) => (a.w * a.d >= b.w * b.d ? a : b));
+      label(ctx, "보행 통로", big.x + big.w / 2, big.y + big.d / 2, "#1d4ed8", Math.max(big.w, big.d), Math.min(big.w, big.d) * 1.6);
+    }
 
     // 층별 보기: 그 층 램프 자리에 걸린 칸은 그 층에서 빼고 그림(B2↓ 층간 램프가 다른 쪽일 때)
     const floorBlocks = floorRampBlocks(plate);
@@ -272,7 +288,10 @@ export function mountPlan(canvas) {
       const name = stair
         ? `계단 ${stairNo}`
         : (building ? building.name : `코어 ${index + 1}`);
-      label(ctx, name, core.x + core.w / 2, core.y + core.d / 2, stair ? "#444" : "#2c4a6e");
+      // 안에 승강기·계단이 그려져 있으면 이름은 코어 위쪽 바깥에 — 가운데 찍으면 계단 글자를 덮음
+      const hasItems = interior && ((interior.elevators || []).length || stairsOf(interior).length);
+      if (hasItems) label(ctx, name, core.x + core.w / 2, core.y + core.d + 9 / camera.scale + 0.15, stair ? "#444" : "#2c4a6e");
+      else label(ctx, name, core.x + core.w / 2, core.y + core.d / 2, stair ? "#444" : "#2c4a6e");
     });
 
     // 코어 단계: 고른 기둥 격자(1점쇄선) + 교점 기둥 미리보기 — 코어를 칸에 맞춰 놓을 수 있게
@@ -1184,11 +1203,14 @@ function projectAlong(edge, point) {
 }
 
 function aisleMark(ctx, stall) {
+  // (2026-11-29) 바퀴 멈춤(카스토퍼) — 칸 뒤쪽(차로 반대편)에서 0.6m 안쪽. 예전엔 차로 쪽(앞)에 그려 연석이 거꾸로 보였다.
+  const b = 0.6;
+  const s = 0.45;
   ctx.beginPath();
-  if (stall.aisle === "n") line(ctx, stall.x + 0.35, stall.y + stall.d - 0.25, stall.x + stall.w - 0.35, stall.y + stall.d - 0.25);
-  if (stall.aisle === "s") line(ctx, stall.x + 0.35, stall.y + 0.25, stall.x + stall.w - 0.35, stall.y + 0.25);
-  if (stall.aisle === "e") line(ctx, stall.x + stall.w - 0.25, stall.y + 0.35, stall.x + stall.w - 0.25, stall.y + stall.d - 0.35);
-  if (stall.aisle === "w") line(ctx, stall.x + 0.25, stall.y + 0.35, stall.x + 0.25, stall.y + stall.d - 0.35);
+  if (stall.aisle === "n") line(ctx, stall.x + s, stall.y + b, stall.x + stall.w - s, stall.y + b);
+  if (stall.aisle === "s") line(ctx, stall.x + s, stall.y + stall.d - b, stall.x + stall.w - s, stall.y + stall.d - b);
+  if (stall.aisle === "e") line(ctx, stall.x + b, stall.y + s, stall.x + b, stall.y + stall.d - s);
+  if (stall.aisle === "w") line(ctx, stall.x + stall.w - b, stall.y + s, stall.x + stall.w - b, stall.y + stall.d - s);
 }
 
 function drawRoute(ctx) {
@@ -1342,12 +1364,15 @@ function planToast(msg) {
   toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
 }
 
-function label(ctx, text, x, y, color) {
+function label(ctx, text, x, y, color, boxW, boxD) {
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(1, -1);
   ctx.fillStyle = color;
-  ctx.font = `${13 / camera.scale}px Segoe UI, Malgun Gothic, sans-serif`;
+  // 칸(boxW×boxD m)이 주어지면 그 안에 들어가게 글자를 줄임 — 축소했을 때 EL·계단 글자가 서로 덮던 것
+  let px = 13 / camera.scale;
+  if (boxW && boxD) px = Math.min(px, boxD * 0.45, (boxW * 0.9) / Math.max(1, String(text).length * 0.62));
+  ctx.font = `${px}px Segoe UI, Malgun Gothic, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(text, 0, 0);
@@ -1506,7 +1531,7 @@ function drawCoreInterior(ctx, interior, scale) {
     ctx.moveTo(el.x + el.w * 0.15, el.y + el.d * 0.08);
     ctx.lineTo(el.x + el.w * 0.85, el.y + el.d * 0.08);
     ctx.stroke();
-    label(ctx, el.label || "EL", el.x + el.w / 2, el.y + el.d / 2, "#f8fafc");
+    label(ctx, el.label || "EL", el.x + el.w / 2, el.y + el.d / 2, "#f8fafc", el.w, el.d);
   });
   stairsOf(interior).forEach((st) => {
     ctx.fillStyle = "rgba(100, 116, 139, 0.25)";
@@ -1528,7 +1553,7 @@ function drawCoreInterior(ctx, interior, scale) {
       }
       ctx.stroke();
     }
-    label(ctx, st.label && st.label !== "ST" ? `계단${st.label.slice(2)}` : "계단", st.x + st.w / 2, st.y + st.d / 2, "#334155");
+    label(ctx, st.label && st.label !== "ST" ? `계단${st.label.slice(2)}` : "계단", st.x + st.w / 2, st.y + st.d / 2, "#334155", st.w, st.d);
   });
   if (interior.door) {
     const d = interior.door;

@@ -1,4 +1,4 @@
-import { assignStallTypes, tallyStallTypes, stallRuleTargets } from "./stallTypes.js?v=381";
+import { assignStallTypes, tallyStallTypes, stallRuleTargets } from "./stallTypes.js?v=398";
 import {
   externalBend9090Shape,
   externalCurve90Shape,
@@ -8,14 +8,14 @@ import {
   rampFormOf,
   rampsForLevel,
   spiralRampShape,
-} from "./rampForms.js?v=381";
-import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=381";
+} from "./rampForms.js?v=398";
+import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=398";
 import {
   analyzeOnPlate,
   slopePlan,
   usesModuleLayout,
   buildChain,
-} from "./rampModules.js?v=381";
+} from "./rampModules.js?v=398";
 import {
   polygonFromPlate,
   rectPolygon,
@@ -23,7 +23,7 @@ import {
   outsideBlockRects,
   isRectangularPlate,
   insetPolygon,
-} from "./polygon.js?v=381";
+} from "./polygon.js?v=398";
 
 export {
   lowerFloorRamp,
@@ -33,8 +33,8 @@ export {
   spiralRampShape,
   externalBend9090Shape,
   externalUTurn180Shape,
-} from "./rampForms.js?v=381";
-export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=381";
+} from "./rampForms.js?v=398";
+export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=398";
 
 /** 모듈 사슬 램프의 평면 분석(legacy 동등이면 null). */
 function moduleSiteOf(ramp, plate, blocks = []) {
@@ -1264,9 +1264,19 @@ export function pickCoreDoorSide(core, aisles, blockRects) {
   if (!core) return "s";
   if (core.interiorEdit && core.interiorEdit.door && core.interiorEdit.door.side) return core.interiorEdit.door.side;   // 사용자가 옮긴 문
   if (core.kind === "stair") return core.doorSide || "s";
-  const face = (blockRects || []).find((b) => b && b.buildingId === core.buildingId) || core;
+  if (core.walkDoor) return core.walkDoor;   // 보행 통로로 이어진 문
+  // (2026-11-29 버그 수정) buildingId가 둘 다 없을 때(일반 코어·램프 조각) 엉뚱한 사각형을 고르던 것 — 동 코어일 때만 동 외곽으로
+  const face = (core.buildingId != null && (blockRects || []).find((b) => b && b.buildingId === core.buildingId)) || core;
   const order = face.w >= face.d - 0.05 ? ["s", "n", "e", "w"] : ["e", "w", "s", "n"];
   const touched = order.filter((dir) => (aisles || []).some((a) => coreSideTouched(face, a, dir)));
+  // (2026-11-29) 일반 코어: 차로에 닿는 면 중 승강기·계단이 실제로 들어가는 면을 먼저 — 최소 크기 코어는 한 방향으로만 맞아서
+  // 엉뚱한 면에 문이 나면 안이 찌그러졌다
+  if (face === core) {
+    const fits = (dir) => { try { return coreSpecFit(core, dir).ok; } catch (e) { return true; } };
+    const good = touched.filter(fits);
+    if (good.length) return good[0];
+    if (!touched.length) { const any = order.filter(fits); if (any.length) return any[0]; }
+  }
   if (touched.length) return touched[0];
   return order[0];
 }
@@ -1284,8 +1294,8 @@ export function coreSpecOf(core, side = "s") {
   const stairW = sp.stairW > 0 ? sp.stairW : Math.min(2.6, Math.max(1.8, m * 0.32));
   const stairD = sp.stairD > 0 ? sp.stairD : stairW * 1.6;
   void along;
-  // 기본: 승강기 0대 · 계단 1개 (사용자가 코어를 눌러 정함)
-  const elevCount = Number.isFinite(sp.elevCount) ? Math.max(0, Math.min(4, Math.round(sp.elevCount))) : 0;
+  // 기본: 승강기 1대 · 계단 1개 (2026-11-29 사용자 요청, 코어를 눌러 바꿀 수 있음)
+  const elevCount = Number.isFinite(sp.elevCount) ? Math.max(0, Math.min(4, Math.round(sp.elevCount))) : 1;
   const stairCount = Number.isFinite(sp.stairCount) ? Math.max(0, Math.min(3, Math.round(sp.stairCount))) : 1;
   return { elevCount, elevW, elevD, stairW, stairD, stairCount };
 }
@@ -1298,7 +1308,12 @@ export function coreSpecFit(core, side = "s") {
   const lobbyDepth = Math.min(2.2, Math.max(1.4, depth * 0.28));
   const needAlong = pad * 2 + sp.elevCount * sp.elevW + Math.max(0, sp.elevCount - 1) * 0.25 + 0.35 + sp.stairCount * sp.stairW + Math.max(0, sp.stairCount - 1) * 0.25;
   const needDepth = pad * 2 + lobbyDepth + Math.max(sp.elevCount ? sp.elevD : 0, sp.stairCount ? sp.stairD : 0);
-  return { ok: needAlong <= along + 0.01 && needDepth <= depth + 0.01, needAlong, needDepth, along, depth };
+  const oneRow = needAlong <= along + 0.01 && needDepth <= depth + 0.01;
+  if (oneRow) return { ok: true, needAlong, needDepth, along, depth };
+  // 한 줄은 안 돼도 두 줄로 접으면 들어가는지
+  const base = coreInteriorBase(core, side);
+  const folded = !!(base && !base.overflow && base.rows > 1);
+  return { ok: folded, folded, needAlong, needDepth, along, depth };
 }
 
 /**
@@ -1398,69 +1413,60 @@ function coreInteriorBase(core, doorSide = "s") {
     };
   })();
 
-  // 승강기·계단은 출입 반대쪽 벽에 붙인다.
-  const elevators = [];
-  if (side === "s" || side === "n") {
-    const backY = side === "s"
-      ? core.y + core.d - pad - elevD
-      : core.y + pad;
-    const span = elevCount * elevW + Math.max(0, elevCount - 1) * 0.25 + stairCount * stairW + Math.max(0, stairCount - 1) * 0.25 + 0.35;
-    let x0 = core.x + Math.max(pad, (core.w - span) / 2);
-    for (let i = 0; i < elevCount; i += 1) {
-      elevators.push({
-        x: r3(x0),
-        y: r3(backY),
-        w: r3(elevW),
-        d: r3(elevD),
-        label: `EL${i + 1}`,
-      });
-      x0 += elevW + 0.25;
-    }
-    const stairs = [];
-    let sx = x0 + 0.1;
-    for (let k = 0; k < stairCount; k += 1) {
-      const sd = Math.min(stairL, core.d - lobbyDepth - pad * 2);
-      stairs.push({
-        x: r3(sx),
-        y: r3(side === "s" ? core.y + core.d - pad - sd : core.y + pad),
-        w: r3(stairW),
-        d: r3(sd),
-        label: k ? `ST${k + 1}` : "ST",
-      });
-      sx += stairW + 0.25;
-    }
-    return { doorSide: side, door, doorClear, lobby, elevators, stair: stairs[0] || null, stairs };
-  }
-
-  const backX = side === "w"
-    ? core.x + core.w - pad - elevD
-    : core.x + pad;
-  const span = elevCount * elevW + Math.max(0, elevCount - 1) * 0.25 + stairCount * stairW + Math.max(0, stairCount - 1) * 0.25 + 0.35;
-  let y0 = core.y + Math.max(pad, (core.d - span) / 2);
-  for (let i = 0; i < elevCount; i += 1) {
-    elevators.push({
-      x: r3(backX),
-      y: r3(y0),
-      w: r3(elevD),
-      d: r3(elevW),
-      label: `EL${i + 1}`,
+  // 승강기·계단은 출입 반대쪽 벽에 붙인다. (2026-11-29) 한 줄에 안 들어가면 문 쪽으로 줄을 접고,
+  // 그래도 안 되면 코어 안에 맞게 줄이고 overflow 표시 — 예전엔 코어 밖으로 삐져나가 글자·칸이 겹쳤다.
+  const availU = along - pad * 2;
+  const availV = Math.max(1.0, depth - pad * 2 - Math.max(1.0, Math.min(lobbyDepth, depth * 0.25)));
+  const items = [];
+  for (let i = 0; i < elevCount; i += 1) items.push({ kind: "el", u: elevW, v: elevD, label: `EL${i + 1}` });
+  for (let k = 0; k < stairCount; k += 1) items.push({ kind: "st", u: stairW, v: stairL, label: k ? `ST${k + 1}` : "ST" });
+  const gapAfter = (it, nx) => (nx ? (it.kind === "el" && nx.kind === "st" ? 0.35 : 0.25) : 0);
+  const rowSpan = (row) => row.reduce((t, it, i) => t + it.u + gapAfter(it, row[i + 1]), 0);
+  // 한 줄 우선(예전과 같은 자리), 넘치면 앞에서부터 채워 여러 줄
+  let rows = [items];
+  let overflow = false;
+  if (items.length && rowSpan(items) > availU + 0.01) {
+    rows = [];
+    let cur = [];
+    items.forEach((it) => {
+      if (cur.length && rowSpan(cur.concat(it)) > availU + 0.01) { rows.push(cur); cur = []; }
+      cur.push(it);
     });
-    y0 += elevW + 0.25;
+    if (cur.length) rows.push(cur);
+    const depthNeed = rows.reduce((t, r) => t + Math.max(...r.map((it) => it.v)), 0) + (rows.length - 1) * 0.25;
+    if (depthNeed > availV + 0.01 || rows.some((r) => rowSpan(r) > availU + 0.01)) {
+      // 접어도 안 됨 → 한 줄로 두고 비율대로 줄임
+      rows = [items];
+      overflow = true;
+    }
   }
-  const stairs = [];
-  let sy = y0 + 0.1;
-  for (let k = 0; k < stairCount; k += 1) {
-    const sw = Math.min(stairL, core.w - lobbyDepth - pad * 2);
-    stairs.push({
-      x: r3(side === "w" ? core.x + core.w - pad - sw : core.x + pad),
-      y: r3(sy),
-      w: r3(sw),
-      d: r3(stairW),
-      label: k ? `ST${k + 1}` : "ST",
+  const placed = [];
+  let vOff = 0;
+  rows.forEach((row) => {
+    const span = rowSpan(row);
+    const k = span > availU ? availU / span : 1;
+    let u = Math.max(pad, (along - span * k) / 2);
+    const rowV = Math.max(...row.map((it) => it.v));
+    const vLeft = Math.max(0.6, depth - pad * 2 - vOff - (overflow || rows.length > 1 ? Math.min(lobbyDepth, 1.4) : lobbyDepth));
+    row.forEach((it, i) => {
+      const iu = it.u * k;
+      const iv = Math.min(it.v, vLeft);
+      placed.push({ ...it, pu: u, pv: vOff, iu, iv });
+      u += iu + gapAfter(it, row[i + 1]) * k;
     });
-    sy += stairW + 0.25;
-  }
-  return { doorSide: side, door, doorClear, lobby, elevators, stair: stairs[0] || null, stairs };
+    vOff += rowV + 0.25;
+  });
+  const toRect = (it) => {
+    let r;
+    if (side === "s") r = { x: core.x + it.pu, y: core.y + core.d - pad - it.pv - it.iv, w: it.iu, d: it.iv };
+    else if (side === "n") r = { x: core.x + it.pu, y: core.y + pad + it.pv, w: it.iu, d: it.iv };
+    else if (side === "w") r = { x: core.x + core.w - pad - it.pv - it.iv, y: core.y + it.pu, w: it.iv, d: it.iu };
+    else r = { x: core.x + pad + it.pv, y: core.y + it.pu, w: it.iv, d: it.iu };
+    return { x: r3(r.x), y: r3(r.y), w: r3(r.w), d: r3(r.d), label: it.label };
+  };
+  const elevators = placed.filter((it) => it.kind === "el").map(toRect);
+  const stairs = placed.filter((it) => it.kind === "st").map(toRect);
+  return { doorSide: side, door, doorClear, lobby, elevators, stair: stairs[0] || null, stairs, overflow, rows: rows.length };
 }
 
 /** 피난 전용 계단 코어 내부(계단만). */
@@ -2068,22 +2074,50 @@ function moduleSiteIssues(ramp, plate) {
   const m = siteMarginsOf(plate);
   const outside = x0 < -m.w - 0.05 || y0 < -m.s - 0.05
     || x1 > plate.width + m.e + 0.05 || y1 > plate.depth + m.n + 0.05;
-  if (!outside) return [];
-  return [{ type: "site", id: ramp.id, label: "램프가 대지 여유 밖으로 나갑니다." }];
+  if (outside) return [{ type: "site", id: ramp.id, label: "램프가 대지 여유 밖으로 나갑니다." }];
+  // (2026-11-29) 다각형(ㄱ·ㄷ자 등) 평면: 내부 램프 조각이 외곽선 안에 있어야 — 예전엔 사각 테두리만 봐서 파인 곳으로 나가도 통과
+  const poly = plate.polygon?.length >= 3 ? plate.polygon : null;
+  if (poly && (ramp.placement || "internal") !== "external" && !isRectangularPlate(poly, plate.width, plate.depth)) {
+    const shrink = (b) => ({ x: b.x + 0.05, y: b.y + 0.05, w: Math.max(0.01, b.w - 0.1), d: Math.max(0.01, b.d - 0.1) });
+    if (boxes.some((b) => !rectInsidePolygon(shrink(b), poly))) {
+      return [{ type: "site", id: ramp.id, label: "램프가 주차장 외곽선 밖으로 나갑니다(다각형 평면) — 램프를 외곽선 안쪽으로 옮기세요." }];
+    }
+  }
+  return [];
+}
+
+/**
+ * 배치 한 안 — 코어 진입 차로(문 쪽 면) 때문에만 탈락하면 예전 규칙(코어 모든 면에 차로)으로 다시 짜서 통과하는 쪽.
+ * 기본 안·파생 안(장애인 코어 인접·방향 통일) 모두 이걸로 짠다.
+ */
+function layoutWithCoreFallback(inp) {
+  const coreAccessFail = (r) => (r.issues || []).some((i) => i.type === "network" && /모서리/.test(i.label || ""));
+  let result = layoutParking(inp);
+  if (coreAccessFail(result) && !globalThis.__allCoreSides) {
+    const prevFlag = globalThis.__allCoreSides;
+    globalThis.__allCoreSides = true;   // (평면 정규화 때 plate 속성이 빠져서 전역으로 잠깐 켬)
+    let again;
+    try { again = layoutParking(inp); } finally { globalThis.__allCoreSides = prevFlag; }
+    if (!coreAccessFail(again) || again.metrics.valid) result = again;
+  }
+  return result;
 }
 
 export function generateVariants(input) {
   const placement = input.rampPlacement || input.ramps?.[0]?.placement || "internal";
   let specs = variantSpecs(placement);
   // 단지형에서는 기존 엔진을 가로·세로 최고안 두 개만 돌려 속도를 맞춘다.
+  if (Array.isArray(input.onlySpecs) && input.onlySpecs.length) specs = specs.filter((s, i) => input.onlySpecs.includes(i));
   if (complexMode(input)) {
     specs = specs.filter((s, i) => i < 2);
   } else if (input.fitPlanner !== false && !input.quick && !globalThis.__noFit) {
     // 새 줄 배치(코어·램프 자리에 맞춰 줄 순서를 고름) — 가로·세로 두 안을 기존 안과 함께 비교
     specs = specs.concat([{ ...specs[0], planner: "fit" }, { ...specs[1], planner: "fit" }, { ...specs[0], planner: "fitAll" }, { ...specs[1], planner: "fitAll" }]);
+    // (2026-11-29) 격자 고정 안: 기둥 격자 교점마다 기둥 — 차로가 기둥 줄을 피함
+    if (globalThis.__gridLock) specs = specs.concat([{ ...specs[0], planner: "fitAll", gridLock: true }, { ...specs[1], planner: "fitAll", gridLock: true }]);
   }
   const variants = specs.map((spec, index) => {
-    const result = layoutParking({ ...input, spec });
+    const result = layoutWithCoreFallback({ ...input, spec });
     return {
       ...result,
       id: `V${index + 1}`,
@@ -2145,7 +2179,7 @@ export function generateVariants(input) {
     const baseIndex = best ? best.index : 0;
     const baseSpec = variants[baseIndex].spec;
     // 장애인 코어 인접 안: 추천안과 같은 설정으로, 코어 옆에 차로를 뚫어 장애인 칸을 코어에 붙인다(대수가 줄 수 있음).
-    const side = layoutParking({ ...input, spec: { ...baseSpec, coreAisle: true } });
+    const side = layoutWithCoreFallback({ ...input, spec: { ...baseSpec, coreAisle: true } });
     const ok = side.metrics && side.metrics.coreAisle;
     variants.push({
       ...side,
@@ -2157,7 +2191,7 @@ export function generateVariants(input) {
       coreSide: true,
     });
     // 방향 통일 안: 추천안과 같은 설정으로, 정해진 줄과 방향이 다른 빈자리 칸을 같은 방향으로 바꾼 안
-    const uniform = layoutParking({ ...input, spec: { ...baseSpec, uniform: true } });
+    const uniform = layoutWithCoreFallback({ ...input, spec: { ...baseSpec, uniform: true } });
     variants.push({
       ...uniform,
       id: `V${variants.length + 1}`,
@@ -2544,6 +2578,25 @@ function layoutCore(input) {
     }
   }
   const keepClear = (plate.keepClear || []).slice();
+  // (2026-11-29) 모듈 사슬 램프의 곧은 조각이 벽을 따라 주차 줄(5.2m)보다 깊게 붙어 있으면, 그 벽 쪽을 «램프 줄»로 빼고
+  // 나머지를 안쪽에 깐다(직선 램프의 wallStrip과 같은 방식). 안 하면 순환 차로가 램프를 0.5m쯤 물어 겹침으로 탈락.
+  if (modSite && (ramp.placement || "internal") === "internal" && spec.strip !== "off" && spec.chainStrip !== false) {
+    const pcs = rampPiecesOf(ramp, plate) || [];
+    const cand = [];
+    const longX = (p) => p.w >= 8; const longY = (p) => p.d >= 8;
+    const n = pcs.filter((p) => longX(p) && p.y + p.d >= plate.depth - 0.6); if (n.length) cand.push({ side: "n", k: plate.depth - Math.min(...n.map((p) => p.y)) });
+    const so = pcs.filter((p) => longX(p) && p.y <= 0.6); if (so.length) cand.push({ side: "s", k: Math.max(...so.map((p) => p.y + p.d)) });
+    const e = pcs.filter((p) => longY(p) && p.x + p.w >= plate.width - 0.6); if (e.length) cand.push({ side: "e", k: plate.width - Math.min(...e.map((p) => p.x)) });
+    const w = pcs.filter((p) => longY(p) && p.x <= 0.6); if (w.length) cand.push({ side: "w", k: Math.max(...w.map((p) => p.x + p.w)) });
+    if (strip) {
+      // 이미 램프 줄(벽 쪽)로 잡혔으면 깊이를 실제 램프 조각 깊이로(사슬 램프는 ramp.width가 실제 깊이와 다름)
+      const same = cand.find((c) => c.side === strip.side);
+      if (same && same.k > 0.5) strip = { ...strip, k: Math.max(same.k, STALL_D) };
+    } else {
+      const deep = cand.filter((c) => c.k > STALL_D + 0.05 && c.k < STALL_D + AISLE);
+      if (deep.length) strip = deep.sort((p, q) => q.k - p.k)[0];
+    }
+  }
   // 램프 도착 쪽 끝 앞 6m(차로 폭)도 비워 둔다: 코어가 바로 앞을 막으면 도착한 차가 나갈 길이 없다(동선 끊김).
   // 모듈 경로면 keepClear가 도착·진입 구역을 대신한다.
   const rampBox = modSite
@@ -2552,10 +2605,12 @@ function layoutCore(input) {
   // 배치 틀(줄·차로)과 기둥 격자를 먼저 정하고, 격자 맞춤 코어를 실제 격자 칸에 맞춘다(코어가 기둥 격자 안에).
   if (spec.planner === "fit" || spec.planner === "fitAll") {
     // 새 줄 배치용 장애물: 코어·램프 조각(차로도 못 지나감) / 램프 진입·도착 등 비울 구역(칸만 못 놓음)
-    const hardObs = (input.cores || []).filter(Boolean).map((c) => ({ x: c.x, y: c.y, w: c.w, d: c.d, core: true, door: (c.interiorEdit && c.interiorEdit.door && c.interiorEdit.door.side) || c.doorSide || null }))
+    const hardObs = (input.cores || []).filter(Boolean).map((c) => ({ x: c.x, y: c.y, w: c.w, d: c.d, core: true, door: (c.interiorEdit && c.interiorEdit.door && c.interiorEdit.door.side) || null }))   // 사용자가 정한 문만(엔진이 예전에 붙인 doorSide는 무시)
       .concat(((ramp.placement || "internal") === "internal" ? (rampPiecesOf(ramp, plate) || []) : []).map((r) => ({ x: r.x, y: r.y, w: r.w, d: r.d })));
     const softObs = keepClear.concat(rampBox ? [rampBox] : []).filter((r) => r && r.w > 0 && r.d > 0).map((r) => ({ x: r.x, y: r.y, w: r.w, d: r.d }));
     spec = { ...spec, obstacles: { hard: hardObs, soft: softObs } };
+    // (2026-11-29) 격자 고정 안: 사용자 기둥 격자(가로·세로)를 그대로 쓰고 차로가 기둥 줄을 피하게
+    if (spec.gridLock) spec = { ...spec, lockLines: { gx: gridLinesFrom(plate.width, plate.spansX, plate.spacing), gy: gridLinesFrom(plate.depth, plate.spansY, plate.spacing) } };
   }
   const geo = layoutGeometry(plate, spec, strip);
   const bands = geo.bands;
@@ -2567,7 +2622,7 @@ function layoutCore(input) {
   // 외벽 쪽은 첫 기둥선이 벽에서 떨어질 수 있음(외벽까지는 외벽·캔틸레버로 받음).
   let moduleUsed = false;
   {
-    const cross = moduleCrossLines(bands, plate, spec);
+    const cross = spec.gridLock ? null : moduleCrossLines(bands, plate, spec);
     if (cross) {
       moduleUsed = true;
       if (cross.axis === "y") gridY = cross.lines;
@@ -2810,7 +2865,7 @@ function layoutCore(input) {
     // (예: 램프에 잘려 남은 모서리 차로 → 빼고 옆 주차 줄을 벽까지 이어 붙임)
     // 시험 판정용 대수: 차로와 닿고, 최종 기둥 위치와도 부딪히지 않는 칸만 센다(최종 결과와 같은 기준).
     const served = () => {
-      const cols = placeColumns((moduleUsed ? crossSegments(bands, plate, gridX, gridY) : frontSegments(bands, plate)), gridX, gridY, plate, stallBlocks.concat(openings.map((opening) => mouthRect(opening, plate))));
+      const cols = placeColumns((spec.gridLock ? [] : moduleUsed ? crossSegments(bands, plate, gridX, gridY) : frontSegments(bands, plate)), gridX, gridY, plate, stallBlocks.concat(openings.map((opening) => mouthRect(opening, plate))));
       return stalls.filter((stall) => aisles.some((aisle) => servedBy(stall, aisle))
         && !cols.some((column) => tooClose(stall, column, plate.minClear))).length;
     };
@@ -2946,7 +3001,7 @@ function layoutCore(input) {
     aisles = alignLoneStalls(stalls, aisles, stallBlocks, cols, plate);
   }
 
-  const backs = (moduleUsed ? crossSegments(bands, plate, gridX, gridY) : frontSegments(bands, plate));
+  const backs = (spec.gridLock ? [] : moduleUsed ? crossSegments(bands, plate, gridX, gridY) : frontSegments(bands, plate));
   const columnObstacles = stallBlocks.concat(openings.map((opening) => mouthRect(opening, plate)));
   const columns = placeColumns(backs, gridX, gridY, plate, columnObstacles);
   // 칸 뒤에 벽·장애물까지 빈 띠가 남으면 칸을 뒤로 붙이고, 앞 차로를 그만큼 넓혀 칸 앞이 계속 차로에 닿게 한다.
@@ -3008,13 +3063,29 @@ function layoutCore(input) {
     }
   }
   pushStallsBack(stalls, aisles, columns.concat(fixedBlocks, openings.map((opening) => mouthRect(opening, plate))), plate);
+  // (2026-11-29) 코어 문 앞 차로가 바로 옆(2m 안) 평행 차로와 겹쳐 깔리면 → 문 앞 차로 대신 칸 한 줄 + 보행 통로
+  let walkways = [];
+  if (!globalThis.__noWalkway) {
+    const obst = columns.concat(fixedBlocks, cores, keepClear.filter((z) => z && z.role !== "core-door" && z.role !== "core-front"), internal || (modSite && rampPieces.length) ? rampPieces : [], openings.map((opening) => mouthRect(opening, plate)));
+    const res = coreFrontToWalkway(aisles, stalls, cores, obst, plate);
+    if (res) {
+      aisles = res.aisles; walkways = res.walkways; res.cores.forEach((c, i) => { cores[i] = c; });
+      // 없앤 문 앞 차로·문 앞 금지 구역 표시도 지움(보행 통로가 대신함)
+      for (let i = keepClear.length - 1; i >= 0; i -= 1) {
+        const z = keepClear[i];
+        if (!z) continue;
+        if ((z.role === "core-front" && res.removed.some((r) => overlapArea(z, r) > 0.5))
+          || (z.role === "core-door" && walkways.some((w) => rectGap(z, w) < 0.05))) keepClear.splice(i, 1);
+      }
+    }
+  }
   // 기둥 격자 채우기: 주차줄 뒤에만 서던 기둥에 더해, 격자선 교점 중 빈 곳(차로·칸·코어·램프·출입구 앞이 아닌 곳)에도 기둥을 세운다.
   // gridDropped = 칸에 걸려 못 세운 교점 수.
   let gridDropped = 0;
   if (plate.fullGrid !== false) {
     // 코어 모서리·변 위 교점의 기둥은 코어 벽에 반쯤 묻힌 기둥으로 세운다(코어를 기둥 반 두께만큼 줄여서 검사).
     const coreCore = cores.map((core) => shrinkRect(core, plate.columnWidth / 2 + 0.01, plate.columnDepth / 2 + 0.01));
-    const blocks = aisles.concat(coreCore, internal ? rampPieces : [], openings.map((opening) => mouthRect(opening, plate)));
+    const blocks = aisles.concat(coreCore, walkways, internal ? rampPieces : [], openings.map((opening) => mouthRect(opening, plate)));
     const cw = plate.columnWidth;
     const cd = plate.columnDepth;
     gridX.forEach((gx) => gridY.forEach((gy) => {
@@ -3031,7 +3102,7 @@ function layoutCore(input) {
       if (blocks.some((b) => overlapArea(rect, b) > 0.001 || tooClose(rect, b, plate.minClear))) return;
       // 주차줄 구역(줄 뒤 선 포함) 안의 교점은 건너뜀 — 그 줄의 기둥은 앞선에 이미 섰다.
       // (같이 세우면 차로 가로 방향 기둥 간격이 4~6m로 들쭉날쭉해짐)
-      if (bands.some((band) => cx > band.x - 0.3 && cx < band.x + band.w + 0.3 && cy > band.y - 0.3 && cy < band.y + band.d + 0.3)) return;
+      if (!spec.gridLock && bands.some((band) => cx > band.x - 0.3 && cx < band.x + band.w + 0.3 && cy > band.y - 0.3 && cy < band.y + band.d + 0.3)) return;
       // 코어 변 위 교점에서 옆 칸에 걸리면 기둥을 코어 안쪽(모서리)으로 넣어 본다.
       const hits = (r) => stalls.some((stall) => tooClose(stall, r, plate.minClear));
       if (hits(rect)) {
@@ -3055,6 +3126,7 @@ function layoutCore(input) {
     columns.length = 0;
     columns.push(...keep);
   }
+  let unsupported = 0;
   const columnConflicts = [];
   const keptStalls = [];
   stalls.forEach((stall) => {
@@ -3067,6 +3139,30 @@ function layoutCore(input) {
     const blocks = keptStalls.concat(columns, aisles, fixedBlocks, arrival, openings.map((opening) => mouthRect(opening, plate)));
     const extra = parallelStalls(aisles, blocks, plate, { d: STALL_D, l: STALL_W, type: "general", phase: "filler", center: false });
     extra.forEach((stall) => keptStalls.push(stall));
+  }
+  // (2026-11-29) 램프 진입·도착 구역(approach)만 바라보는 칸은 뺀다 — 램프로 오가는 차 앞으로 바로 후진해 나오게 됨
+  if (!globalThis.__keepApproachStalls) {
+    const appr = aisles.filter((a) => a.role === "approach");
+    const main = aisles.filter((a) => a.role !== "approach");
+    if (appr.length) {
+      const front = (st) => {
+        const g = 1.0;
+        if (st.aisle === "n") return { x: st.x, y: st.y + st.d, w: st.w, d: g };
+        if (st.aisle === "s") return { x: st.x, y: st.y - g, w: st.w, d: g };
+        if (st.aisle === "e") return { x: st.x + st.w, y: st.y, w: g, d: st.d };
+        if (st.aisle === "w") return { x: st.x - g, y: st.y, w: g, d: st.d };
+        return null;
+      };
+      const keep = keptStalls.filter((st) => {
+        const f = front(st);
+        if (!f) return true;
+        const area = f.w * f.d;
+        const onAppr = appr.reduce((t, a) => t + overlapArea(f, a), 0);
+        const onMain = main.reduce((t, a) => t + overlapArea(f, a), 0);
+        return !(onAppr > area * 0.5 && onMain < area * 0.3);
+      });
+      if (keep.length !== keptStalls.length) { keptStalls.length = 0; keptStalls.push(...keep); }
+    }
   }
   // 조각 칸 정리(2026-11-28): 같은 줄에서 옆 칸과 이어지지 않는 1~2대짜리 직각 칸 조각은 뺀다(줄에서 떨어져 섬처럼 놓인 칸)
   if (plate.pruneFragments !== false && !globalThis.__noPrune) {
@@ -3200,6 +3296,8 @@ function layoutCore(input) {
       aisles = straightenAisleEdges(aisles, stalls, cores, solids, plate);
     } else aisles = straight;
   } catch (e) { /* 맞춤 실패 시 그대로 */ }
+  // (2026-11-29) 램프 조각과 0.6m 이하로 살짝 겹친 차로는 그만큼 잘라 냄(진입·순환 차로가 램프 끝을 0.5m 물던 것)
+  if (internal && rampPieces.length) aisles = trimRampSlivers(aisles, rampPieces, cores.concat(stalls, columns));
   const adj = buildGraph(aisles);
   const issues = [];
   if (modSite) {
@@ -3240,6 +3338,67 @@ function layoutCore(input) {
   if (columnHits > 0) issues.push({ type: "column", label: `주차칸-기둥 충돌 ${columnHits}건` });
   typed.shortages.forEach((label) => issues.push({ type: "stallType", label }));
   // 진행 방향에 수직인 폭으로 잰다. 짧은 토막의 min(w,d)를 폭으로 오인하지 않음.
+  // (2026-11-29) 기둥 없는 구간: 1m 점마다 가장 가까운 지지(기둥·외벽·코어 벽·램프 벽)까지 6m 넘는 면적(㎡).
+  // 빈 바닥(차로·칸·코어·램프·통로가 아닌 곳)에는 기둥을 채워 그 구간을 줄인다 — 줄이 없는 곳에 기둥이 안 서던 것.
+  {
+    const LIM = 6.0;
+    const rampSup = internal || (modSite && rampPieces.length) ? rampPieces : [];
+    const dist = (px, py, r) => Math.hypot(Math.max(r.x - px, 0, px - (r.x + r.w)), Math.max(r.y - py, 0, py - (r.y + r.d)));
+    const skip = cores.concat(rampSup);
+    let U = [];
+    for (let px = 0.5; px < plate.width; px += 1) {
+      for (let py = 0.5; py < plate.depth; py += 1) {
+        if (Math.min(px, py, plate.width - px, plate.depth - py) <= LIM) continue;
+        if (skip.some((r) => px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.d)) continue;
+        U.push([px, py]);
+      }
+    }
+    const sup0 = columns.concat(cores, rampSup);
+    U = U.filter(([px, py]) => !sup0.some((r) => dist(px, py, r) <= LIM));
+    if (U.length && !globalThis.__noVoidCols && !input.quick && !(Array.isArray(input.onlySpecs) && input.onlySpecs.length)) {
+      const cw = plate.columnWidth; const cd = plate.columnDepth;
+      const wideWalk = walkways.filter((w) => Math.min(w.w, w.d) >= 3.0);
+      const solid = aisles.concat(stalls, cores, rampSup, walkways.filter((w) => !wideWalk.includes(w)), keepClear, openings.map((opening) => mouthRect(opening, plate)));
+      // 넓은 보행 통로(3m 이상)는 긴 변에 붙여서만 기둥 허용 — 나머지 폭으로 사람이 지나감
+      const hugsEdge = (r, w) => (w.w >= w.d
+        ? (Math.abs(r.y - w.y) < 0.6 || Math.abs(r.y + r.d - (w.y + w.d)) < 0.6)
+        : (Math.abs(r.x - w.x) < 0.6 || Math.abs(r.x + r.w - (w.x + w.w)) < 0.6));
+      const okAt = (x, y) => {
+        const r = { x: x - cw / 2, y: y - cd / 2, w: cw, d: cd };
+        if (r.x < 0 || r.y < 0 || r.x + cw > plate.width || r.y + cd > plate.depth) return null;
+        if (solid.some((b) => b && (overlapArea(r, b) > 0.001 || tooClose(r, b, plate.minClear)))) return null;
+        if (wideWalk.some((w) => overlapArea(r, w) > 0.001 && !hugsEdge(r, w))) return null;
+        return r;
+      };
+      for (let it = 0; it < 15 && U.length; it += 1) {
+        const xs = U.map((u) => u[0]); const ys = U.map((u) => u[1]);
+        const x0 = Math.max(0.3, Math.min(...xs) - LIM); const x1 = Math.min(plate.width - 0.3, Math.max(...xs) + LIM);
+        const y0 = Math.max(0.3, Math.min(...ys) - LIM); const y1 = Math.min(plate.depth - 0.3, Math.max(...ys) + LIM);
+        let best = null;
+        const R2 = (LIM - 0.3) * (LIM - 0.3);
+        const cands = [];
+        for (let x = x0; x <= x1; x += 1) {
+          const near = U.filter((u) => Math.abs(u[0] - x) <= LIM);
+          if (near.length < 3) continue;
+          for (let y = y0; y <= y1; y += 1) {
+            let gain = 0;
+            for (const u of near) { const dx = u[0] - x; const dy = u[1] - y; if (dx * dx + dy * dy <= R2) gain += 1; }
+            if (gain >= 3) cands.push([gain, x, y]);
+          }
+        }
+        cands.sort((p, q) => q[0] - p[0]);
+        for (let ci = 0; ci < cands.length && ci < 400; ci += 1) {
+          const r = okAt(cands[ci][1], cands[ci][2]);
+          if (r) { best = { gain: cands[ci][0], r }; break; }
+        }
+        if (!best) break;
+        const col = { x: round3(best.r.x), y: round3(best.r.y), w: cw, d: cd, phase: "column", filler: true };
+        columns.push(col);
+        U = U.filter(([px, py]) => dist(px, py, col) > LIM);
+      }
+    }
+    unsupported = U.length;
+  }
   const widthAisles = aisles.filter((a) => a.role !== "approach" && a.role !== "entry" && a.role !== "trim");
   const minAisleWidth = widthAisles.length ? Math.min(...widthAisles.map(aisleTravelWidth)) : 0;
   if (widthAisles.length && minAisleWidth < AISLE_MIN) {
@@ -3248,6 +3407,7 @@ function layoutCore(input) {
   const deadEnds = deadEndCount(aisles, adj);
   const overlapCount = countOverlaps({ stalls, aisles, columns }, cores, internal ? rampPieces : [], plate);
   if (overlapCount > 0) issues.push({ type: "overlap", label: `주차칸·차로·기둥·코어·램프가 겹치는 곳 ${overlapCount}곳` });
+  if (unsupported >= 20) issues.push({ type: "structure", label: `기둥 없는 넓은 구간 약 ${unsupported}㎡ — 가장 가까운 기둥·벽까지 6m가 넘습니다(보가 너무 길어짐).` });
   if (!stalls.length) issues.push({ type: "empty", label: "주차칸이 하나도 들어가지 않습니다(평면이 너무 작거나 코어·램프가 자리를 다 차지함)." });
   rampMovedCores.forEach((i) => {
     issues.push({ type: "notice", label: `${cores.length > 1 ? `코어 ${i + 1}` : "코어"}가 램프(도착 앞 6m 포함)와 겹쳐 옆으로 옮겼습니다.` });
@@ -3271,6 +3431,7 @@ function layoutCore(input) {
     moduleGrid: moduleUsed,
     stalls,
     aisles,
+    walkways,
     columns,
     drives,
     route,
@@ -3301,6 +3462,7 @@ function layoutCore(input) {
       overlapCount,
       isolatedAisles,
       gridDropped,
+      unsupported,
       slopeOk,
       siteOk,
       valid: valid && siteOk,
@@ -3510,10 +3672,43 @@ function wallStrip(ramp, plate) {
   return null;
 }
 
+/** 새 엔진: 램프 진입·도착 구역 바로 앞에서 끝나는 차로를 그 구역까지 늘려 이어 준다(안 이어지면 «진입 구역이 차로와 이어지지 않음») */
+function reachSoftZones(geo, spec) {
+  const zones = (spec.obstacles && spec.obstacles.soft) || [];
+  if (!zones.length) return geo;
+  const aisles = geo.aisles.map((a) => ({ ...a }));
+  const ovl = (a0, a1, b0, b1) => Math.min(a1, b1) - Math.max(a0, b0);
+  zones.forEach((z) => {
+    const linked = aisles.some((a) => ovl(a.x, a.x + a.w, z.x, z.x + z.w) >= 2 && ovl(a.y, a.y + a.d, z.y, z.y + z.d) >= 2);
+    if (linked) return;
+    let best = null;
+    aisles.forEach((a, k) => {
+      const vert = a.d >= a.w;
+      if (vert && ovl(a.x, a.x + a.w, z.x, z.x + z.w) >= 3) {
+        const up = z.y - (a.y + a.d); const down = a.y - (z.y + z.d);
+        if (up > -2 && up < AISLE + 0.5) { const g = Math.max(0, up); if (!best || g < best.g) best = { k, g, dir: "up" }; }
+        if (down > -2 && down < AISLE + 0.5) { const g = Math.max(0, down); if (!best || g < best.g) best = { k, g, dir: "down" }; }
+      } else if (!vert && ovl(a.y, a.y + a.d, z.y, z.y + z.d) >= 3) {
+        const right = z.x - (a.x + a.w); const left = a.x - (z.x + z.w);
+        if (right > -2 && right < AISLE + 0.5) { const g = Math.max(0, right); if (!best || g < best.g) best = { k, g, dir: "right" }; }
+        if (left > -2 && left < AISLE + 0.5) { const g = Math.max(0, left); if (!best || g < best.g) best = { k, g, dir: "left" }; }
+      }
+    });
+    if (!best) return;
+    const a = aisles[best.k];
+    const reach = 3;   // 구역 안으로 3m 들어가게
+    if (best.dir === "up") a.d = Math.max(a.d, z.y + Math.min(z.d, reach) - a.y);
+    else if (best.dir === "down") { const top = a.y + a.d; a.y = Math.min(a.y, z.y + z.d - Math.min(z.d, reach)); a.d = top - a.y; }
+    else if (best.dir === "right") a.w = Math.max(a.w, z.x + Math.min(z.w, reach) - a.x);
+    else { const right = a.x + a.w; a.x = Math.min(a.x, z.x + z.w - Math.min(z.w, reach)); a.w = right - a.x; }
+  });
+  return { ...geo, aisles };
+}
+
 function layoutGeometry(plate, spec, strip) {
   if (!strip && spec.planner === "fitAll" && spec.obstacles) {
     const g = fitAllGeometry(plate, spec);
-    if (g) return g;
+    if (g) return reachSoftZones(g, spec);
   }
   if (!strip) {
     return {
@@ -3542,6 +3737,21 @@ function layoutGeometry(plate, spec, strip) {
   const perim = perimeterBands(sub).map(mv).map((b) => (horiz && b.along === "x" ? toWall(b) : b));
   const unmv = (r) => ({ ...r, x: r.x - dx, y: r.y - dy });
   const subSpec = spec.obstacles ? { ...spec, obstacles: { hard: spec.obstacles.hard.map(unmv), soft: spec.obstacles.soft.map(unmv) } } : spec;   // core·door 표시는 ...r로 그대로
+  // (2026-11-29) 램프 띠가 있어도 전체 줄 배치(fitAll)·격자 고정을 쓸 수 있게: 띠를 뺀 평면에서 짜고 옮김
+  if (spec.planner === "fitAll" && spec.obstacles && (spec.gridLock || globalThis.__fitAllStrip)) {
+    const lockSub = spec.lockLines ? { gx: (spec.lockLines.gx || []).map((v) => round3(v - dx)), gy: (spec.lockLines.gy || []).map((v) => round3(v - dy)) } : null;
+    const g = fitAllGeometry(sub, { ...subSpec, lockLines: lockSub });
+    if (g) {
+      const out = { aisles: g.aisles.map(mv), bands: g.bands.map(mv) };
+      // 띠 쪽으로 순환 차로를 벽(띠)까지 늘려 램프와 잇는다
+      out.aisles = out.aisles.map((r) => {
+        if (r.role !== "ring") return r;
+        const cross = horiz ? r.side === "s" || r.side === "n" : r.side === "w" || r.side === "e";
+        return cross ? toWall(r) : r;
+      });
+      return reachSoftZones(out, spec);
+    }
+  }
   return {
     aisles: rings.concat(innerAisles(sub, subSpec).map(mv)),
     bands: perim.concat(innerStallBands(sub, subSpec).map(mv)),
@@ -3559,26 +3769,39 @@ function fitAllGeometry(plate, spec) {
   const doorT = { s: "w", n: "e", w: "s", e: "n" };   // 가로·세로를 바꾸면 문 방향도 바뀜
   const swH = (r) => (T ? { ...sw(r), ...(r.door ? { door: doorT[r.door] } : {}) } : r);
   const obs = spec.obstacles ? { hard: spec.obstacles.hard.map(swH), soft: spec.obstacles.soft.map((r) => (T ? sw(r) : r)) } : { hard: [], soft: [] };
-  const res = fitPieces(P, { ...spec, axis: "x", obstacles: obs }, { full: true });
+  const lock = spec.lockLines ? (T ? { gx: spec.lockLines.gy, gy: spec.lockLines.gx } : spec.lockLines) : null;
+  const res = fitPieces(P, { ...spec, axis: "x", obstacles: obs, lockLines: lock }, { full: true });
   const seq = (res && res.seq) || [];
   const aisleEv = seq.filter((e) => e.kind === "aisle");
   if (!aisleEv.length) return null;
   const W = P.width; const D = P.depth;
   const yMin = aisleEv[0].p; const yMax = aisleEv[aisleEv.length - 1].q;
-  const a0 = STALL_D + AISLE; const a1 = W - STALL_D - AISLE;
+  // 격자 고정: 세로 순환 차로도 기둥 줄(gx)을 피해 기둥 칸 안에 — 벽 칸 줄은 차로에 붙여 옮김
+  let xL = STALL_D; let xR = W - STALL_D - AISLE;
+  if (lock) {
+    const m = ((P.columnWidth || 0.5) / 2) + (P.minClear ?? 0.05);
+    const clear = (x) => !(lock.gx || []).some((L) => L > 0.3 && L < W - 0.3 && L > x - m && L < x + AISLE + m);
+    let ok = false;
+    for (let x = STALL_D; x <= STALL_D + 9; x = round3(x + 0.05)) if (clear(x)) { xL = x; ok = true; break; }
+    if (!ok) return null;
+    ok = false;
+    for (let x = W - STALL_D - AISLE; x >= W - STALL_D - AISLE - 9; x = round3(x - 0.05)) if (clear(x)) { xR = x; ok = true; break; }
+    if (!ok || xR - xL < AISLE + STALL_W) return null;
+  }
+  const a0 = xL + AISLE; const a1 = xR;
   const aisles = []; const bands = [];
   aisleEv.forEach((e, k) => {
     const outer = k === 0 || k === aisleEv.length - 1;
     if (outer) aisles.push({ x: 0, y: e.p, w: W, d: e.q - e.p, role: "ring", phase: "loop", side: k === 0 ? "s" : "n" });
-    else aisles.push({ x: STALL_D, y: e.p, w: W - STALL_D * 2, d: e.q - e.p, role: "interior", phase: "inner" });
+    else aisles.push({ x: xL, y: e.p, w: xR + AISLE - xL, d: e.q - e.p, role: "interior", phase: "inner" });
   });
   if (yMax - yMin > AISLE + 0.01) {
-    aisles.push({ x: STALL_D, y: yMin, w: AISLE, d: yMax - yMin, role: "ring", phase: "loop", side: "w" });
-    aisles.push({ x: W - STALL_D - AISLE, y: yMin, w: AISLE, d: yMax - yMin, role: "ring", phase: "loop", side: "e" });
+    aisles.push({ x: xL, y: yMin, w: AISLE, d: yMax - yMin, role: "ring", phase: "loop", side: "w" });
+    aisles.push({ x: xR, y: yMin, w: AISLE, d: yMax - yMin, role: "ring", phase: "loop", side: "e" });
     const sy0 = yMin + AISLE; const sy1 = yMax - AISLE;
     if (sy1 - sy0 >= STALL_W) {
-      bands.push({ x: 0, y: sy0, w: STALL_D, d: sy1 - sy0, along: "y", face: "e", phase: "perimeter" });
-      bands.push({ x: W - STALL_D, y: sy0, w: STALL_D, d: sy1 - sy0, along: "y", face: "w", phase: "perimeter" });
+      bands.push({ x: xL - STALL_D, y: sy0, w: STALL_D, d: sy1 - sy0, along: "y", face: "e", phase: "perimeter" });
+      bands.push({ x: xR + AISLE, y: sy0, w: STALL_D, d: sy1 - sy0, along: "y", face: "w", phase: "perimeter" });
     }
   }
   seq.filter((e) => e.kind === "row").forEach((e) => {
@@ -3707,8 +3930,13 @@ function fitPieces(plate, spec, opt = {}) {
     return n;
   };
   // 차로는 코어·램프에서 0.6m 넘게 떨어져야(코어가 뒤에 격자로 조금 움직여도 차로를 물지 않게 — 물면 코어 둘레로 우회 차로가 생김)
+  // 격자 고정: 쌓는 방향 기둥 줄(벽 제외)이 차로 안에 들어오면 안 됨(기둥 반 두께 + 여유)
+  const lockL = spec.lockLines ? ((horiz ? spec.lockLines.gy : spec.lockLines.gx) || []) : [];
+  const dimS = horiz ? plate.depth : plate.width;
+  const lockM = ((plate.columnDepth || plate.columnWidth || 0.5) / 2) + (plate.minClear ?? 0.05);
   const aisleOk = (i) => {
     const p = at(i); const q = p + AISLE;
+    if (lockL.some((L) => L > 0.3 && L < dimS - 0.3 && L > p - lockM && L < q + lockM)) return false;
     return !H.some((o) => o.p0 < q - 0.05 && o.p1 > p + 0.05 && o.q0 < a1 && o.q1 > a0);
   };
   // 상태: 0 = 바로 앞이 차로(시작=순환 차로), 1 = 앞이 «차로에 붙은» 칸 줄, 2 = 앞이 «아직 차로 없는» 칸 줄(다음은 꼭 차로), 3 = 빈 띠
@@ -4297,6 +4525,14 @@ export function pruneStallFragments(stalls, minRun = 3, tol = 0.8, plate = null,
     if (st.aisle === "e") return { x: st.x - g, y: a, w: g, d: b - a };
     return { x: st.x + st.w, y: a, w: g, d: b - a };
   };
+  const sideStrips = (r) => {
+    const st = list[r[0].i];
+    const a = r[0].a; const b = r[r.length - 1].b; const g = tol;
+    const ns = st.aisle === "n" || st.aisle === "s";
+    return ns
+      ? [{ x: a - g, y: st.y + 0.1, w: g, d: st.d - 0.2 }, { x: b, y: st.y + 0.1, w: g, d: st.d - 0.2 }]
+      : [{ x: st.x + 0.1, y: a - g, w: st.w - 0.2, d: g }, { x: st.x + 0.1, y: b, w: st.w - 0.2, d: g }];
+  };
   // 짧은 묶음: 뒤가 외벽·코어·램프, 또는 이미 남긴 칸(긴 줄이나 벽에 붙은 짧은 묶음)에 붙으면 남김 — 몇 번 되풀이
   const short = runs.filter((r) => r.length < minRun);
   for (let pass = 0; pass < 3; pass += 1) {
@@ -4306,7 +4542,12 @@ export function pruneStallFragments(stalls, minRun = 3, tol = 0.8, plate = null,
       if (keepIdx.has(r[0].i)) return;
       const strip = backStrip(r);
       const wall = plate && (strip.x < 0.05 || strip.y < 0.05 || strip.x + strip.w > plate.width - 0.05 || strip.y + strip.d > plate.depth - 0.05);
-      if (wall || (blocks || []).some((bk) => bk && hit(strip, bk)) || kept.some((ks) => hit(strip, ks))) {
+      // (2026-11-29) 옆(줄 방향 양 끝)에 다른 칸이 바로 붙어 있으면 방향이 달라도 남김 — 큰 차로에 붙은 2칸 같은 멀쩡한 칸까지 지우던 것.
+      // 사방이 빈 진짜 외톨이만 뺀다(지워도 그 자리를 다른 걸로 채우지 않으니 손해).
+      const own = new Set(r.map((x) => x.i));
+      const sides = sideStrips(r);
+      const touching = sides.some((sd) => list.some((o, j) => !own.has(j) && hit(sd, o)));
+      if (touching || wall || (blocks || []).some((bk) => bk && hit(strip, bk)) || kept.some((ks) => hit(strip, ks))) {
         r.forEach((x) => keepIdx.add(x.i));
         changed = true;
       }
@@ -4545,8 +4786,10 @@ function slopeIssues(ramps, plate) {
     return false;
   });
   const H = floorHeightOf(plate);
-  const tr = plate ? rampTransitions(plate) : true;
-  return curvedIssues.concat(straightRamps.filter((ramp) => ramp.length > 0 && rampMainSlope(ramp.length, tr, H) > RAMP_SLOPE_STRAIGHT + 1e-4).map((ramp) => {
+  // (2026-11-29) 층간 램프는 도로 쪽 완경사가 필요 없음 — 예전엔 지상 기준(+3m)으로 재서 '다른 쪽' 층간 램프가 늘 불합격
+  const trOf = (ramp) => (plate ? rampTransitions(plate, ramp.level === "lower" ? "lower" : "ground") : true);
+  return curvedIssues.concat(straightRamps.filter((ramp) => ramp.length > 0 && rampMainSlope(ramp.length, trOf(ramp), H) > RAMP_SLOPE_STRAIGHT + 1e-4).map((ramp) => {
+    const tr = trOf(ramp);
     const slope = rampMainSlope(ramp.length, tr, H);
     const shown = Number.isFinite(slope) ? `${(slope * 100).toFixed(1)}%` : "계산 불가";
     const need = minStraightRampLength(H, tr);
@@ -4616,7 +4859,11 @@ function siteIssues(ramps, plate) {
     const have = m[edge];
     const clr = externalRampClearance(ramp, plate);
     const need = clr.need;
-    let label = `${edgeLabel(edge)}측 램프가 대지 여유 ${have}m 밖으로 나갑니다.`;
+    const polyOut = (ramp.placement || "internal") !== "external" && plate && plate.polygon?.length >= 3
+      && !isRectangularPlate(plate.polygon, plate.width, plate.depth) && rampOutside(ramp, plate, { w: 1e9, e: 1e9, s: 1e9, n: 1e9 });
+    let label = polyOut
+      ? `${edgeLabel(edge)}측 램프가 주차장 외곽선 밖으로 나갑니다(다각형 평면) — 램프를 외곽선 안쪽으로 옮기세요.`
+      : `${edgeLabel(edge)}측 램프가 대지 여유 ${have}m 밖으로 나갑니다.`;
     if ((ramp.placement || "internal") === "external" && need > have + 0.05) {
       label += ` 바깥 돌출 약 ${need}m이면 해당 변 대지 여유를 ${need}m 이상으로 늘리거나,`;
       label += complex
@@ -4631,6 +4878,11 @@ function rampOutside(ramp, plate, m) {
   // 실제 형상 footprint를 쓴다(외부형 직선 length 박스는 과장됨).
   const shape = rampShape(ramp, plate);
   const box = shape.footprint || rampFootprint(ramp, plate);
+  const poly = plate && plate.polygon?.length >= 3 ? plate.polygon : null;
+  if (poly && (ramp.placement || "internal") !== "external" && !isRectangularPlate(poly, plate.width, plate.depth)) {
+    const pcs = (shape.pieces && shape.pieces.length) ? shape.pieces : [box];
+    if (pcs.some((b) => b && !rectInsidePolygon({ x: b.x + 0.05, y: b.y + 0.05, w: Math.max(0.01, b.w - 0.1), d: Math.max(0.01, b.d - 0.1) }, poly))) return true;
+  }
   return box.x < -m.w - 0.05
     || box.y < -m.s - 0.05
     || box.x + box.w > plate.width + m.e + 0.05
@@ -4764,6 +5016,9 @@ function compareVariants(a, b) {
   const av = a.metrics.valid ? 1 : 0;
   const bv = b.metrics.valid ? 1 : 0;
   if (av !== bv) return bv - av;
+  // (2026-11-29) 기둥 없는 구간 25㎡ ≈ 1대로 쳐서 비교(구조상 무리한 안을 덜 고르게)
+  const eff = (m) => Math.round(((m.stalls || 0) - (m.unsupported || 0) / 25) * 100) / 100;
+  if (eff(a.metrics) !== eff(b.metrics)) return eff(b.metrics) - eff(a.metrics);
   if (a.metrics.stalls !== b.metrics.stalls) return b.metrics.stalls - a.metrics.stalls;
   if (a.metrics.areaPerStall !== b.metrics.areaPerStall) return a.metrics.areaPerStall - b.metrics.areaPerStall;
   if (a.metrics.similarity !== b.metrics.similarity) return b.metrics.similarity - a.metrics.similarity;
@@ -4776,6 +5031,7 @@ export function scoreLayout(result) {
   const m = result.metrics;
   return (m.valid ? 100000 : 0)
     + (m.stalls || 0) * 10
+    - (m.unsupported || 0) * 0.4
     - (m.overlapCount || 0) * 200
     - (m.columnHits || 0) * 50
     - (m.connected === false ? 5000 : 0);
@@ -4847,6 +5103,34 @@ export function countOverlaps(result, cores, rampBoxes, plate) {
   count += pairHits(cores, rampBoxes);
   count += pairHits(cores, cores, true);
   return count;
+}
+
+/**
+ * 램프 조각과 얇게(0.6m 이하) 겹친 차로: 먼저 옆으로 그만큼 밀어 보고(다른 것과 안 겹치면 — 이어진 연결 차로를 살림),
+ * 안 되면 길이 방향으로만 줄인다(폭을 줄이면 6m 미만).
+ */
+function trimRampSlivers(aisles, pieces, solids = []) {
+  const hitAny = (r, list) => list.some((o) => o && overlapArea(r, o) > 0.03);
+  return (aisles || []).map((a0) => {
+    let a = { ...a0 };
+    pieces.forEach((p) => {
+      const ox = Math.min(a.x + a.w, p.x + p.w) - Math.max(a.x, p.x);
+      const oy = Math.min(a.y + a.d, p.y + p.d) - Math.max(a.y, p.y);
+      if (ox <= 0.01 || oy <= 0.01) return;
+      const horiz = a.w >= a.d;
+      // 1) 폭 방향으로 밀기
+      const shift = !horiz && ox <= 0.6 ? { ...a, x: p.x < a.x ? a.x + ox : a.x - ox }
+        : horiz && oy <= 0.6 ? { ...a, y: p.y < a.y ? a.y + oy : a.y - oy } : null;
+      if (shift && !hitAny(shift, pieces) && !hitAny(shift, solids)) { a = shift; return; }
+      // 2) 길이 방향으로 줄이기
+      if (horiz && ox <= 0.6) {
+        if (p.x < a.x) { a.x += ox; a.w -= ox; } else a.w -= ox;
+      } else if (!horiz && oy <= 0.6) {
+        if (p.y < a.y) { a.y += oy; a.d -= oy; } else a.d -= oy;
+      }
+    });
+    return a;
+  }).filter((a) => a.w > 0.5 && a.d > 0.5);
 }
 
 /** 블록과 겹치는 차로 조각을 잘라 낸다(우회 차로는 만들지 않음). */
@@ -5121,6 +5405,105 @@ function addCoreSideAisle(aisles, face, plate, foreign, dir) {
  * 참조 도면: 코어를 섬처럼 두고 사방에 차로가 붙어 승강장·계단으로 들어간다.
  * 동 외곽(blockUnder)이 있으면 타워 바깥면에 붙인다.
  */
+/**
+ * (2026-11-29) 코어 문 앞 차로(core-front) 바깥 2m 안에 나란한 차로(R)가 이미 있으면 문 앞 차로를 없애고
+ * R을 바라보는 칸 한 줄 + 칸 뒤 보행 통로(코어 면 따라) + 문 앞 칸 한 자리 비운 연결 통로로 바꾼다.
+ * 반환 null이면 바꾸지 않음.
+ */
+function coreFrontToWalkway(aisles, stalls, cores, obstacles, plate) {
+  const WALK_MIN = 1.2;
+  const GAP = 2.0;
+  let list = aisles.slice();
+  const walkways = [];
+  const removed = [];
+  const outCores = cores.slice();
+  let changed = false;
+  const minClear = plate.minClear ?? 0.05;
+  const touch = (a, b) => rectGap(a, b) < 0.05;
+  cores.forEach((core, ci) => {
+    if (!core || core.kind === "stair" || core.buildingId != null) return;
+    const side = core.doorSide;
+    if (!side) return;
+    const idx = list.findIndex((a) => a.role === "core-front" && coreSideTouched(core, a, side));
+    if (idx < 0) return;
+    const C = list[idx];
+    if ((C.portals || []).length) return;
+    const vert = side === "w" || side === "e";   // 문 앞 차로가 세로로 긴 경우(서·동)
+    // 지역 좌표: u = 코어에서 바깥으로, v = 면을 따라
+    const face = side === "w" ? core.x : side === "e" ? core.x + core.w : side === "s" ? core.y : core.y + core.d;
+    const sg = side === "w" || side === "s" ? -1 : 1;
+    const cFar = side === "w" ? C.x : side === "e" ? C.x + C.w : side === "s" ? C.y : C.y + C.d;
+    const v0 = (r) => (vert ? r.y : r.x);
+    const v1 = (r) => (vert ? r.y + r.d : r.x + r.w);
+    const R = list.find((a, j) => {
+      if (j === idx || a.role === "core-front" || a.role === "approach") return false;
+      if (aisleTravelWidth(a) < AISLE_MIN - 0.05) return false;
+      const near = side === "w" ? a.x + a.w : side === "e" ? a.x : side === "s" ? a.y + a.d : a.y;
+      const gap = (cFar - near) * -sg;   // R 가까운 변이 C 바깥 변에서 바깥쪽으로 떨어진 거리(음수 = C가 R 위에 겹침)
+      if (gap < -(AISLE - 0.5) || gap > GAP) return false;
+      const ov = Math.min(v1(a), v1(core)) - Math.max(v0(a), v0(core));
+      return ov >= Math.min(vert ? core.d : core.w, 4) - 0.05;
+    });
+    if (!R) return;
+    const rEdge = side === "w" ? R.x + R.w : side === "e" ? R.x : side === "s" ? R.y + R.d : R.y;
+    const D = Math.abs(face - rEdge);
+    if (D < 0.6) return;
+    const walkOnly = D < STALL_D + WALK_MIN - 0.01;   // 칸 줄은 못 넣고 통로만(차로가 겹쳐 생긴 넓은 차로 덩어리 정리)
+    // C를 빼도 끊기는 차로가 없는지: C에 닿은 다른 차로는 C 말고 다른 차로에도 닿아야 함
+    const others = list.filter((a, j) => j !== idx);
+    const orphan = others.some((a) => touch(a, C) && !others.some((b) => b !== a && touch(a, b)));
+    if (orphan) return;
+    // 문 중심(면 방향)
+    const inter = (() => { try { return coreInterior(core, side); } catch (e) { return null; } })();
+    const dm = inter && inter.door ? (vert ? inter.door.y + inter.door.d / 2 : inter.door.x + inter.door.w / 2) : (vert ? core.y + core.d / 2 : core.x + core.w / 2);
+    const slot = Math.max(STALL_W, 2.4);
+    const lo = Math.min(face, rEdge);
+    const hi = Math.max(face, rEdge);
+    const mk = (u0, u1, a0, a1) => (vert
+      ? { x: round3(u0), y: round3(a0), w: round3(u1 - u0), d: round3(a1 - a0) }
+      : { x: round3(a0), y: round3(u0), w: round3(a1 - a0), d: round3(u1 - u0) });
+    const stallU0 = side === "w" || side === "s" ? rEdge : rEdge - STALL_D;
+    const stallU1 = stallU0 + STALL_D;
+    const walkU0 = side === "w" || side === "s" ? stallU1 : lo;
+    const walkU1 = side === "w" || side === "s" ? hi : stallU0;
+    const walk = { ...mk(walkU0, walkU1, v0(core), v1(core)), role: "walkway" };
+    const conn = { ...mk(lo, hi, dm - slot / 2, dm + slot / 2), role: "walkway" };
+    // 칸 줄: C와 R이 겹치는 구간에서 R을 바라보게
+    const a0 = Math.max(v0(C), v0(R));
+    const a1 = Math.min(v1(C), v1(R));
+    const aisleDir = side;   // 칸 앞(차로)이 코어 반대 → 서쪽 문이면 칸의 차로는 서쪽(w)
+    const blockers = obstacles.concat(stalls, walkways, [walk, conn], list.filter((a, j) => j !== idx));
+    const fresh = [];
+    if (walkOnly) {
+      // 코어 면을 따라 R 가장자리에서 코어까지 전부 보행 통로
+      const wk = { ...mk(lo, hi, v0(core), v1(core)), role: "walkway" };
+      list = others;
+      removed.push(C);
+      walkways.push(wk);
+      outCores[ci] = { ...core, walkDoor: side };
+      changed = true;
+      return;
+    }
+    let a = a0;
+    while (a + STALL_W <= a1 + 0.01) {
+      const r = { ...mk(stallU0, stallU1, a, a + STALL_W), aisle: aisleDir, phase: "fill", type: "general" };
+      const bad = r.x < -0.01 || r.y < -0.01 || r.x + r.w > plate.width + 0.01 || r.y + r.d > plate.depth + 0.01
+        || blockers.concat(fresh).some((b) => b && (overlapArea(r, b) > 0.01 || (b.phase === "column" && tooClose(r, b, minClear))));
+      if (bad) { a = round3(a + 0.1); continue; }
+      fresh.push(r);
+      a = round3(a + STALL_W);
+    }
+    if (!fresh.length) return;
+    list = others;
+    removed.push(C);
+    stalls.push(...fresh);
+    walkways.push(walk, conn);
+    outCores[ci] = { ...core, walkDoor: side };
+    changed = true;
+  });
+  return changed ? { aisles: list, walkways, cores: outCores, removed } : null;
+}
+
 function ensureCoreFrontAisle(aisles, core, plate, blockers, noAisle = []) {
   if (!core) return aisles;
   const face = coreFaceOf(core, blockers);
@@ -5133,8 +5516,15 @@ function ensureCoreFrontAisle(aisles, core, plate, blockers, noAisle = []) {
   const order = (longHorizontal ? ["n", "s", "e", "w"] : ["e", "w", "n", "s"])
     .filter((dir) => coreSideFitsAmongBlocks(face, plate, dir, foreign));
   let next = aisles || [];
-  for (const dir of order) {
-    next = addCoreSideAisle(next, face, plate, foreign, dir);
+  // (2026-11-28) 이미 차로가 닿은 면이 있으면 더 안 붙임 / 없으면 한 면만 — 예전엔 모든 면에 붙여 코어 둘레가 차로 바다가 됨
+  const touchedAlready = ["n", "s", "e", "w"].some((dir) => next.some((a) => a.role !== "core-front" && coreSideTouched(face, a, dir)));
+  if (!globalThis.__allCoreSides && !(plate && plate.coreAllSides)) {
+    if (touchedAlready) return repairNetwork(next.filter((a) => a.w >= 1 && a.d >= 1), plate, (blockers || []).filter(Boolean));
+  }
+  {
+    for (const dir of order) {
+      next = addCoreSideAisle(next, face, plate, foreign, dir);
+    }
   }
   // 붙인 둘레 차로가 주 동선과 안 이어지면 다리를 보강
   next = repairNetwork(next.filter((a) => a.w >= 1 && a.d >= 1), plate, (blockers || []).filter(Boolean));
@@ -5201,8 +5591,14 @@ function coreAccessIssues(cores, aisles, blockRects, plate) {
     const target = block || core;
     // 벽·이웃 타워 때문에 6m 차로를 둘 수 없는 면은 검사에서 뺀다.
     const others = (blockRects || []).filter((b) => b && b !== target);
-    const missing = ["n", "s", "e", "w"].filter((dir) => (
-      coreSideFitsAmongBlocks(target, plate, dir, others)
+    // (2026-11-28) 문이 있는 면만 차로에 닿으면 됨 — 예전엔 둘 수 있는 모든 면에 차로를 요구해 코어 둘레가 차로로 덮였음.
+    // plate.coreAllSides=true면 예전 규칙(모든 면).
+    const allSides = Boolean(plate && plate.coreAllSides) || globalThis.__allCoreSides;
+    const doorDir = allSides ? null : pickCoreDoorSide(core, aisles, blockRects);
+    if (globalThis.__dbgDoor) console.log("DOOR", JSON.stringify({ core: [core.x, core.y, core.w, core.d], target: [target.x, target.y, target.w, target.d], doorDir, ie: core.interiorEdit || null, touchW: (aisles || []).filter((a) => coreSideTouched(target, a, "w")).map((a) => [a.x, a.y, a.w, a.d, a.role]) }));
+    const missing = (allSides ? ["n", "s", "e", "w"] : [doorDir]).filter((dir) => (
+      !(core.walkDoor === dir && !allSides)
+      && coreSideFitsAmongBlocks(target, plate, dir, others)
       && !(aisles || []).some((a) => coreSideTouched(target, a, dir))
     ));
     if (!missing.length) return;
@@ -5255,7 +5651,7 @@ function closeHits(listA, listB, minClear) {
   let hits = 0;
   for (let i = 0; i < listA.length; i += 1) {
     for (let j = 0; j < listB.length; j += 1) {
-      if (tooClose(listA[i], listB[j], minClear)) hits += 1;
+      if (tooClose(listA[i], listB[j], minClear)) { hits += 1; if (globalThis.__dbgOv) console.log("CLOSE", JSON.stringify([listA[i].x, listA[i].y, listA[i].w, listA[i].d]), JSON.stringify([listB[j].x, listB[j].y, listB[j].w, listB[j].d, listB[j].role || listB[j].phase || listB[j].kind])); }
     }
   }
   return hits;
@@ -5266,7 +5662,7 @@ function pairHits(listA, listB, unique) {
   for (let i = 0; i < listA.length; i += 1) {
     const start = unique ? i + 1 : 0;
     for (let j = start; j < listB.length; j += 1) {
-      if (overlapArea(listA[i], listB[j]) > 0.03) hits += 1;
+      if (overlapArea(listA[i], listB[j]) > 0.03) { hits += 1; if (globalThis.__dbgOv) console.log("OV", JSON.stringify([listA[i].x, listA[i].y, listA[i].w, listA[i].d, listA[i].role || listA[i].phase || listA[i].kind]), JSON.stringify([listB[j].x, listB[j].y, listB[j].w, listB[j].d, listB[j].role || listB[j].phase || listB[j].kind])); }
     }
   }
   return hits;

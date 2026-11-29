@@ -6,7 +6,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>주차장 설계</title>
-    <link rel="stylesheet" href="styles.css?v=381" />
+    <link rel="stylesheet" href="styles.css?v=398" />
     <script type="importmap">
       {
         "imports": {
@@ -598,6 +598,7 @@
           <p id="grid-note" class="hint"></p>
           <div class="split">
             <button type="button" id="grid-recalc" class="ghost tiny">격자 다시 찾기</button>
+            <button type="button" id="grid-with-core" class="ghost tiny" hidden>놓은 코어로 격자 비교</button>
             <button type="button" id="grid-manual" class="ghost tiny">직접 입력</button>
           </div>
           </fieldset>
@@ -607,7 +608,7 @@
           <div class="split">
             <label>
               넣을 승강기
-              <select id="new-elev-n"><option value="0" selected>0대</option><option value="1">1대</option><option value="2">2대</option><option value="3">3대</option><option value="4">4대</option></select>
+              <select id="new-elev-n"><option value="0">0대</option><option value="1" selected>1대</option><option value="2">2대</option><option value="3">3대</option><option value="4">4대</option></select>
             </label>
             <label>
               넣을 계단
@@ -849,7 +850,7 @@
         <button type="button" id="wizard-next" class="primary">다음</button>
       </nav>
       <select id="circulation" hidden><option value="ccw" selected>반시계</option></select>
-      <p class="note"><span class="hint">버전 2026-11-27 · r381</span></p>
+      <p class="note"><span class="hint">버전 2026-11-27 · r398</span></p>
     </aside>
     </div>
 
@@ -862,7 +863,7 @@
     <button id="plan-expand-hit" type="button" hidden>expand</button>
     <button id="collapse-plan" type="button" hidden>접기</button>
 
-    <script type="module" src="src/main.js?v=381"></script>
+    <script type="module" src="src/main.js?v=398"></script>
     <div id="busy" class="busy" hidden role="status" aria-live="polite">
       <div class="busy-box"><span class="spinner"></span><span id="busy-text">평면 만드는 중…</span><button type="button" id="busy-cancel" class="ghost tiny" hidden>취소</button></div>
     </div>

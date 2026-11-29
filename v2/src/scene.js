@@ -4,10 +4,10 @@ import {
   CLEAR_HEIGHT, CURB_H, CURB_W, FLOOR_H, LINE_W, WALL_T,
   coreInterior, coreInteriorOf, pickCoreDoorSide, rampFootprint, rampShape, rampsForLevel,
   siteMarginsOf, stairCoreInterior,
-} from "./layout.js?v=381";
-import { analyzeOnPlate, rampMesh, slopePlan } from "./rampModules.js?v=381";
-import { isLegacyEquivalent, state, subscribe, summary } from "./state.js?v=381";
-import { chargerRect } from "./stallMarks.js?v=381";
+} from "./layout.js?v=398";
+import { analyzeOnPlate, rampMesh, slopePlan } from "./rampModules.js?v=398";
+import { isLegacyEquivalent, state, subscribe, summary } from "./state.js?v=398";
+import { chargerRect } from "./stallMarks.js?v=398";
 
 const DRAW_CAP = 12;
 let renderer;

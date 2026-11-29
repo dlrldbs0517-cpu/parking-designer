@@ -497,8 +497,19 @@ export function applyPlateMeta(ramp, plate, opts = {}) {
 export function migrateLegacy(old, plate, shape) {
   const inward = { w: 0, e: 180, s: 90, n: 270 }[old.edge];
   const external = (old.placement || "internal") === "external";
-  const k = external ? -old.length : (old.inset ?? old.offset ?? 11.2);
-  const at = (v) => (old.edge === "w" ? { x: v, y: old.t } : old.edge === "e" ? { x: plate.width - v, y: old.t } : old.edge === "s" ? { x: old.t, y: v } : { x: old.t, y: plate.depth - v });
+  // (2026-11-29) 바깥 평면이면 엔진이 벽에서 띄우는 틈(기둥 폭, 보통 0.5m)을 더해 순환 차로 줄에 맞춤.
+  // 안 더하면 램프 입구가 순환 차로보다 0.5m 벽 쪽으로 붙어 차로가 램프를 물고(겹침) 진입 구역이 안 이어짐.
+  const gap = plate && !plate.inner ? Math.max(plate.columnWidth || 0.5, plate.columnDepth || plate.columnWidth || 0.5) : 0;
+  const k = external ? -old.length : (old.inset ?? old.offset ?? (11.2 + gap));
+  // 벽에 붙인 램프는 틈 안쪽까지만(벽 밖으로 0.2m 삐져나가던 것)
+  let tt = old.t;
+  if (!external && tt != null && old.width) {
+    const along = old.edge === "w" || old.edge === "e" ? plate.depth : plate.width;
+    const half = old.width / 2;
+    if (tt - half < gap + 0.6) tt = gap + half;
+    else if (tt + half > along - gap - 0.6) tt = along - gap - half;
+  }
+  const at = (v) => (old.edge === "w" ? { x: v, y: tt } : old.edge === "e" ? { x: plate.width - v, y: tt } : old.edge === "s" ? { x: tt, y: v } : { x: tt, y: plate.depth - v });
   const p = at(k);
   const base = { id: old.id, x: r3(p.x), y: r3(p.y), heading: inward, width: old.width, innerRadius: 6, levels: 1, mode: "repeat", legacy: { ...old } };
   if (shape && shape.kind === "curved" && shape.path && shape.path.length > 2) {

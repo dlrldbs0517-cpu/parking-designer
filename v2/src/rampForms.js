@@ -166,7 +166,8 @@ export function lowerFloorRamp(groundRamp, plate, mode = "alternate", lowerForm 
     placement,
     form,
     level: "lower",
-    inset: AISLE,
+    // (2026-11-29) 출입 램프처럼 벽 칸 줄 + 차로 뒤(11.2m + 벽 틈)에서 시작 — 6m면 순환 차로 한가운데를 막아 대수가 크게 줄었다
+    inset: override?.inset ?? (plate && !plate.inner ? 11.2 + Math.max(plate.columnWidth || 0.5, plate.columnDepth || plate.columnWidth || 0.5) : 11.2),
     length,
     width,
     ...(override?.x != null ? { x: override.x, y: override.y } : {}),
