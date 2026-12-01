@@ -7,8 +7,10 @@
 // - 그린 뒤에는 꼭짓점을 끌어서 고칠 수 있음
 // 좌표: m, 동 +x, 북 +y. 대지가 있으면 대지 조회 지점 기준, 없으면 임의 원점.
 // 화면: 대지 주소를 조회했으면 지도 위에(api = context.mapDrawApi()), 아니면 격자 도면판에 그린다.
-import { localizer, outerRings } from "./zoning.js?v=306";
-import { outlineProblem, polygonArea } from "./outline.js?v=306";
+import { localizer, outerRings } from "./zoning.js?v=489";
+import { outlineProblem as baseProblem, polygonArea } from "./outline.js?v=489";
+// 외부 검사(예: 변 6m 이상)를 더할 수 있음 — openSketch({ validate })
+const outlineProblem = (pts) => baseProblem(pts) || (S.validate ? S.validate(pts) || "" : "");
 
 const $ = (id) => document.getElementById(id);
 const S = {
@@ -345,7 +347,7 @@ function status() {
       : "① 램프 시작점을 외곽 안에 클릭 → ② 마우스로 내려갈 방향을 가리키고 클릭. 길이는 평면에서 층고·법정 경사로 자동 계산.";
   } else if (S.closed) {
     const prob = outlineProblem(S.pts);
-    t = prob ? `⚠ ${prob}` : `닫힘 · 꼭짓점 ${S.pts.length}개 · 넓이 ${Math.round(polygonArea(S.pts)).toLocaleString("ko-KR")}㎡${S.ramp ? ` · 램프 ${rampTextShort()}` : ""} — 다음: '램프 시작점'을 눌러 자리를 찍고 '적용'`;
+    t = prob ? `⚠ ${prob}` : `닫힘 · 꼭짓점 ${S.pts.length}개 · 넓이 ${Math.round(polygonArea(S.pts)).toLocaleString("ko-KR")}㎡${S.ramp ? ` · 램프 ${rampTextShort()}` : ""} — 다 됐으면 '적용'`;
   } else if (!S.pts.length) t = "첫 점을 클릭하세요 (또는 x,y 입력 후 Enter)";
   else if (S.hover && last) {
     const dx = S.hover.p[0] - last[0]; const dy = S.hover.p[1] - last[1];
@@ -356,11 +358,11 @@ function status() {
   $("sketch-ortho").classList.toggle("on", S.ortho);
   $("sketch-ortho").dataset.tip = `직교 ${S.ortho ? "켬" : "끔"} (F8) — 가로·세로로만 긋기`;
   $("sketch-apply").disabled = !(S.closed && !outlineProblem(S.pts));
-  $("sketch-ramp").disabled = !S.closed;
+  const rb = $("sketch-ramp"); if (rb) rb.disabled = !S.closed;
   $("sketch-rect").classList.toggle("on", S.mode === "rect");
-  $("sketch-ramp-dir").hidden = !(S.closed && S.mode === "ramp");
-  $("sketch-ramp-dir").disabled = !S.ramp;
-  $("sketch-ramp").classList.toggle("on", S.mode === "ramp");
+  const rd = $("sketch-ramp-dir");
+  if (rd) { rd.hidden = !(S.closed && S.mode === "ramp"); rd.disabled = !S.ramp; }
+  if (rb) rb.classList.toggle("on", S.mode === "ramp");
 }
 
 function addPoint(p) {
@@ -384,7 +386,7 @@ function close() {
   if (S.pts.length < 3) { flash("점이 3개 이상이어야 닫을 수 있습니다."); return; }
   S.closed = true;
   S.hover = null;
-  if (!S.ramp) S.mode = "ramp";   // 닫으면 바로 램프 시작점 찍기
+  if (!S.ramp && $("sketch-ramp")) S.mode = "ramp";   // 닫으면 바로 램프 시작점 찍기
   render();
 }
 function undo() {
@@ -608,8 +610,8 @@ function bind() {
   $("sketch-close-poly").addEventListener("click", close);
   $("sketch-rect").addEventListener("click", startRect);
   $("sketch-clear").addEventListener("click", () => { S.pts = []; S.closed = false; S.mode = "draw"; S.ramp = null; render(); });
-  $("sketch-ramp-dir").addEventListener("click", rotateRampDir);
-  $("sketch-ramp").addEventListener("click", () => { if (!S.closed) return; S.mode = S.mode === "ramp" ? "draw" : "ramp"; S.hover = null; render(); });
+  $("sketch-ramp-dir")?.addEventListener("click", rotateRampDir);
+  $("sketch-ramp")?.addEventListener("click", () => { if (!S.closed) return; S.mode = S.mode === "ramp" ? "draw" : "ramp"; S.hover = null; render(); });
   $("sketch-fit").addEventListener("click", () => { fit(S.pts.concat(S.site.flat())); render(); });
   $("sketch-cancel").addEventListener("click", () => closeSketch());
   $("sketch-apply").addEventListener("click", () => {
@@ -639,7 +641,7 @@ function bind() {
 
 // site: 대지 필지(GeoJSON feature 또는 {geometry}), center: 조회 지점 {x: 경도, y: 위도}
 // start: 이미 있는 외곽 { pts, geo } — geo가 있으면 대지 위 그 자리에, 없으면 원점 기준
-export function openSketch({ site = null, center = null, start = null, onDone, api = null, ramp = null, rampW = 6, rampLen = 20, rampMode = false }) {
+export function openSketch({ site = null, center = null, start = null, onDone, validate = null, api = null, ramp = null, rampW = 6, rampLen = 20, rampMode = false }) {
   S.rampLen = rampLen;
   S.open = true;
   S.ramp = null;
@@ -647,6 +649,7 @@ export function openSketch({ site = null, center = null, start = null, onDone, a
   S.rampW = rampW || 6;
   S.mode = "draw";
   S.onDone = onDone;
+  S.validate = validate;
   S.api = api;
   if (api) center = api.center;
   S.center = center && Number.isFinite(center.x) ? center : null;
@@ -673,6 +676,7 @@ export function openSketch({ site = null, center = null, start = null, onDone, a
       else S.ramp = { dir: DIR_OF_EDGE[r.edge], p: r.edge === "s" ? [b.x0 + r.t, b.y0 + off] : r.edge === "n" ? [b.x0 + r.t, b.y1 - off] : r.edge === "w" ? [b.x0 + off, b.y0 + r.t] : [b.x1 - off, b.y0 + r.t] };
     }
   }
+  document.body.classList.add("sketch-open");
   $("sketch-view").hidden = false;
   $("sketch-view").classList.toggle("on-map", !!api);
   bind();
@@ -694,5 +698,6 @@ export function closeSketch() {
   if (S.api) { S.api.svg.innerHTML = ""; S.api.setHook(null); S.api = null; }
   $("sketch-view").hidden = true;
   $("sketch-view").classList.remove("on-map");
+  document.body.classList.remove("sketch-open");
 }
 export function sketchOpen() { return S.open; }

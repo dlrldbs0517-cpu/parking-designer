@@ -1,18 +1,85 @@
 // 주변 매스 보기: 주소 조회 뒤 오른쪽에 지도를 띄우고, 드래그로 고른 영역의 필지·건물을
 // 2D(평면) 또는 3D(높이만큼 세운 매스)로 보여 준다. 지도는 Leaflet(전역 L) + 브이월드 WMTS 타일.
-import * as THREE from "three";
-import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { MAX_FEATURES, WMTS, boxAround, boxSize, buildingHeight, heightEstimated, isRoadParcel, lineParts, realRoads, localizer, outerRings, storyHeight, surroundingsBox } from "./zoning.js?v=306";
+// Three.js·Leaflet은 필요할 때만 불러 초기 로딩을 줄인다.
+import {
+  MAX_FEATURES,
+  OSM_URL,
+  WMTS,
+  WMS_URL,
+  ZONE_COLOR_ZOOM,
+  ESRI_IMAGERY_URL,
+  boxAround,
+  boxSize,
+  buildingHeight,
+  heightEstimated,
+  isRoadParcel,
+  lineParts,
+  realRoads,
+  localizer,
+  outerRings,
+  storyHeight,
+  surroundingsBox,
+  vworldDomain,
+  vworldKey,
+  zoneWmsLayers,
+} from "./zoning.js?v=489";
 
 const $ = (id) => document.getElementById(id);
 const MAX_SIDE = 1000;   // 영역 한 변 최대(m). 브이월드가 레이어당 1,000개까지만 준다.
 
-let ctx = null;        // { point, site, title, bbox }
+let ctx = null;        // { point, site, title, bbox, pickMode, onPick }
 let cache = null;      // { key, data }
 let three = null;      // { renderer, controls, frame }
 let map = null;        // Leaflet 지도
 let rect = null;       // 선택 영역 사각형
 let marker = null;
+let zoneOverlay = null;
+let zoneLegendEl = null;
+let THREE = null;
+let OrbitControls = null;
+let threePromise = null;
+let leafletPromise = null;
+
+function loadThree() {
+  if (THREE && OrbitControls) return Promise.resolve();
+  if (threePromise) return threePromise;
+  threePromise = Promise.all([
+    import("three"),
+    import("three/addons/controls/OrbitControls.js"),
+  ]).then(([threeMod, controlsMod]) => {
+    THREE = threeMod;
+    OrbitControls = controlsMod.OrbitControls;
+  });
+  return threePromise;
+}
+
+function loadLeaflet() {
+  if (typeof window !== "undefined" && window.L) return Promise.resolve(window.L);
+  if (leafletPromise) return leafletPromise;
+  leafletPromise = new Promise((resolve, reject) => {
+    if (!document.querySelector("link[data-leaflet-css]")) {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = "vendor/leaflet/leaflet.css";
+      link.dataset.leafletCss = "1";
+      document.head.appendChild(link);
+    }
+    const existing = document.querySelector("script[data-leaflet-js]");
+    if (existing) {
+      if (window.L) { resolve(window.L); return; }
+      existing.addEventListener("load", () => resolve(window.L));
+      existing.addEventListener("error", () => reject(new Error("Leaflet load failed")));
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "vendor/leaflet/leaflet.js";
+    script.dataset.leafletJs = "1";
+    script.onload = () => resolve(window.L);
+    script.onerror = () => reject(new Error("지도 라이브러리(Leaflet)를 불러오지 못했습니다"));
+    document.head.appendChild(script);
+  });
+  return leafletPromise;
+}
 
 // ── 데이터 → 로컬 m 좌표 ──
 function prepare(data, site) {
@@ -66,7 +133,8 @@ function tileBackground(model, view, pxWidth) {
   const x0 = lon2x(b.w); const x1 = lon2x(b.e);
   const y0 = lat2y(b.n); const y1 = lat2y(b.s);
   if ((x1 - x0 + 1) * (y1 - y0 + 1) > 150) return "";
-  const url = WMTS("Base");
+  // 브이월드 타일이 막히면 OSM.de로 2D 배경을 깐다
+  const url = OSM_URL();
   const out = [];
   for (let x = x0; x <= x1; x += 1) {
     for (let y = y0; y <= y1; y += 1) {
@@ -85,7 +153,6 @@ function pathOf(ring) {
 
 function draw2d(model) {
   const { hx, hy } = model;
-  draw.center = model.center;
   const maxH = Math.max(10, ...model.buildings.map((b) => b.h));
   const parcels = model.parcels.map((r) => `<path d="${pathOf(r)}" class="cx-parcel"/>`).join("");
   const site = model.siteRings.map((r) => `<path d="${pathOf(r)}" class="cx-site"/>`).join("");
@@ -136,7 +203,6 @@ function draw2d(model) {
       <defs><clipPath id="cx-clip"><rect x="${-hx}" y="${-hy}" width="${2 * hx}" height="${2 * hy}"/></clipPath></defs>
       <rect x="${-hx}" y="${-hy}" width="${2 * hx}" height="${2 * hy}" class="cx-bg"/>
       <g clip-path="url(#cx-clip)"><g class="cx-tiles"></g>${parcels}${site}</g>${builds}
-      <g class="cx-outline"></g>
     </svg>
     <div class="cx-north2">▲<br>N</div>
     <div class="cx-bar2"><span></span><i></i></div>`;
@@ -186,136 +252,20 @@ function bind2dView(model) {
   svg.addEventListener("contextmenu", (e) => e.preventDefault());
   svg.addEventListener("mousedown", (e) => {
     const [, , scale] = toSvg(e);
-    drag = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, scale, moved: false };
+    drag = { x: e.clientX, y: e.clientY, scale };
     svg.classList.add("panning");
     e.preventDefault();
   });
   window.addEventListener("mousemove", (e) => {
-    if (draw.on && !drag) {
-      const [px, py, scale] = toSvg(e);
-      draw.hover = snapPoint([px, -py], e.shiftKey, scale);
-      renderOutline();
-    }
     if (!drag) return;
-    if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 4) drag.moved = true;
-    if (!drag.moved) return;
     view = { ...view, x: view.x - (e.clientX - drag.x) / drag.scale, y: view.y - (e.clientY - drag.y) / drag.scale };
     drag.x = e.clientX; drag.y = e.clientY;
     apply();
   });
-  window.addEventListener("mouseup", (e) => {
-    if (!drag) return;
-    const click = !drag.moved && e.button === 0;
-    drag = null;
-    svg.classList.remove("panning");
-    // 그리기 중: 왼쪽 클릭 = 꼭짓점 찍기(직각 스냅, Shift = 자유), 첫 점 근처 클릭 = 닫기
-    if (click && draw.on) {
-      const [px, py, scale] = toSvg(e);
-      const p = snapPoint([px, -py], e.shiftKey, scale);
-      const first = draw.pts[0];
-      if (first && draw.pts.length >= 3 && Math.hypot(p[0] - first[0], p[1] - first[1]) < 12 / scale) { finishDraw(); return; }
-      draw.pts.push(p);
-      renderOutline();
-    }
-  });
-  svg.addEventListener("dblclick", () => { if (draw.on) return; view = { ...full }; apply(); });
+  window.addEventListener("mouseup", () => { if (drag) { drag = null; svg.classList.remove("panning"); } });
+  svg.addEventListener("dblclick", () => { view = { ...full }; apply(); });
   apply();
-  renderOutline();
 }
-
-// ── 주차장 외곽 그리기(2D) ──
-// 좌표는 대지 중심 기준 m(동 +x, 북 +y). 끝나면 onDone(점 목록)을 부른다.
-const draw = { on: false, pts: [], hover: null, onDone: null, shown: null, center: null };
-function snapPoint([x, y], free, scale) {
-  const r = (v) => Math.round(v * 10) / 10;
-  let p = [r(x), r(y)];
-  const last = draw.pts[draw.pts.length - 1];
-  if (last && !free) {
-    // 앞 점에서 가로 또는 세로로만(직각)
-    if (Math.abs(p[0] - last[0]) >= Math.abs(p[1] - last[1])) p = [p[0], last[1]];
-    else p = [last[0], p[1]];
-    // 첫 점과 x 또는 y가 가까우면 맞춰서 닫기 쉽게
-    const first = draw.pts[0];
-    const tol = 8 / (scale || 1);
-    if (first && draw.pts.length >= 2) {
-      if (Math.abs(p[0] - first[0]) < tol && p[1] === last[1]) p[0] = first[0];
-      if (Math.abs(p[1] - first[1]) < tol && p[0] === last[0]) p[1] = first[1];
-    }
-  }
-  return p;
-}
-function renderOutline() {
-  const g = document.querySelector("#context-2d .cx-outline");
-  if (!g) return;
-  const toSvgPts = (pts) => pts.map(([x, y]) => `${x.toFixed(2)},${(-y).toFixed(2)}`).join(" ");
-  let html = "";
-  if (draw.on) {
-    const pts = draw.pts.concat(draw.hover ? [draw.hover] : []);
-    if (pts.length >= 2) html += `<polyline points="${toSvgPts(pts)}" class="cx-draw"/>`;
-    draw.pts.forEach(([x, y], i) => { html += `<circle cx="${x}" cy="${-y}" r="${i === 0 ? 1.6 : 1}" class="cx-draw-pt${i === 0 ? " first" : ""}"/>`; });
-    if (draw.hover && draw.pts.length) {
-      const last = draw.pts[draw.pts.length - 1];
-      const len = Math.hypot(draw.hover[0] - last[0], draw.hover[1] - last[1]);
-      html += `<text x="${draw.hover[0] + 1.5}" y="${-draw.hover[1] - 1.5}" class="cx-draw-len">${len.toFixed(1)}m</text>`;
-    }
-  } else if (draw.shown && draw.shown.pts && draw.shown.pts.length >= 3 && draw.center) {
-    // 저장된 외곽(그릴 때 중심 기준) → 지금 화면 중심 기준으로 옮겨 그림
-    const kx = 111320 * Math.cos((draw.center.y * Math.PI) / 180);
-    const dx = (draw.shown.center.x - draw.center.x) * kx;
-    const dy = (draw.shown.center.y - draw.center.y) * 110540;
-    html += `<polygon points="${toSvgPts(draw.shown.pts.map(([x, y]) => [x + dx, y + dy]))}" class="cx-outline-poly"/>`;
-    // 램프 시작점(빨간 원)
-    if (draw.shown.ramp && draw.shown.rampTip) {
-      const ax = draw.shown.ramp[0] + dx; const ay = draw.shown.ramp[1] + dy;
-      const bx = draw.shown.rampTip[0] + dx; const by = draw.shown.rampTip[1] + dy;
-      const len = Math.hypot(bx - ax, by - ay) || 1; const ux = (bx - ax) / len; const uy = (by - ay) / len; const h = Math.min(3, len * 0.35);
-      const w1 = [bx - h * (ux * Math.cos(0.45) - uy * Math.sin(0.45)), by - h * (uy * Math.cos(0.45) + ux * Math.sin(0.45))];
-      const w2 = [bx - h * (ux * Math.cos(0.45) + uy * Math.sin(0.45)), by - h * (uy * Math.cos(0.45) - ux * Math.sin(0.45))];
-      html += `<line x1="${ax}" y1="${-ay}" x2="${bx}" y2="${-by}" class="cx-ramp-arrow"/><polygon points="${bx},${-by} ${w1[0]},${-w1[1]} ${w2[0]},${-w2[1]}" class="cx-ramp-head"/>`;
-    }
-    if (draw.shown.ramp) {
-      const rx = draw.shown.ramp[0] + dx; const ry = draw.shown.ramp[1] + dy;
-      html += `<circle cx="${rx}" cy="${-ry}" r="3" class="cx-ramp-dot"/><text x="${rx + 4}" y="${-ry - 3}" class="cx-ramp-label">램프 시작</text>`;
-    }
-  }
-  g.innerHTML = html;
-}
-function finishDraw() {
-  const pts = draw.pts.slice();
-  draw.on = false;
-  draw.pts = [];
-  draw.hover = null;
-  draw.shown = { center: draw.center, pts };
-  $("context-status").textContent = "주차장 외곽을 넣었습니다. 왼쪽 '주차장 모양'에서 숫자로 고칠 수 있습니다.";
-  renderOutline();
-  if (draw.onDone) draw.onDone({ center: draw.center, pts });
-}
-// 그리기 시작: 2D로 바꾸고 클릭을 기다린다
-export function startOutlineDraw(onDone) {
-  draw.on = true;
-  draw.pts = [];
-  draw.hover = null;
-  draw.onDone = onDone;
-  setMode("2d").then(() => {
-    $("context-status").textContent = "주차장 외곽 그리기: 왼쪽 클릭 = 꼭짓점(가로·세로로 맞춤, Shift = 비스듬히) · 첫 점 클릭 = 닫기 · Backspace = 한 점 취소 · Esc = 그만 · 드래그 = 이동";
-    renderOutline();
-  });
-}
-// 이미 정한 외곽 { center: 경위도, pts: 그 중심 기준 m }을 2D에 보여 준다
-export function showOutline(geo) {
-  draw.shown = geo && geo.pts && geo.pts.length >= 3 ? geo : null;
-  renderOutline();
-  showOutlineOnMap();
-}
-export function showContextMap() { if (ctx && !$("context-view").hidden) setMode("map"); }
-export function contextCenter() {
-  return ctx ? { x: ctx.point.x, y: ctx.point.y } : null;
-}
-window.addEventListener("keydown", (e) => {
-  if (!draw.on) return;
-  if (e.key === "Backspace") { draw.pts.pop(); renderOutline(); e.preventDefault(); }
-  if (e.key === "Escape") { draw.on = false; draw.pts = []; draw.hover = null; renderOutline(); $("context-status").textContent = "외곽 그리기를 그만뒀습니다."; }
-});
 
 // 영역(model.bbox)을 덮는 지도 타일을 한 장의 캔버스로 붙여 3D 바닥 텍스처로 쓴다. 타일이 올 때마다 onUpdate.
 function groundTexture(model, onUpdate) {
@@ -344,6 +294,7 @@ function groundTexture(model, onUpdate) {
   const g = canvas.getContext("2d");
   g.fillStyle = "#e9e2d4";
   g.fillRect(0, 0, canvas.width, canvas.height);
+  if (!THREE) return null;
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
@@ -374,8 +325,9 @@ function stop3d() {
   three = null;
 }
 
-function draw3d(model) {
+async function draw3d(model) {
   stop3d();
+  await loadThree();
   const box = $("context-3d");
   const w = box.clientWidth || 800;
   const h = box.clientHeight || 520;
@@ -418,7 +370,7 @@ function draw3d(model) {
     const pts = ring.map(([x, y]) => new THREE.Vector3(x, 0.05, -y));
     scene.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
   });
-  // 대지: 연한 반투명 주황(아래 지도·위성 바닥이 비쳐 보이게) + 진한 주황 테두리
+  // 대지: 반투명 주황 + 진한 경계선(아래 지도가 비쳐 보이게)
   const siteMat = new THREE.MeshBasicMaterial({ color: 0xe8a25c, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide, clippingPlanes: clip });
   const siteEdge = new THREE.LineBasicMaterial({ color: 0xc2701f, clippingPlanes: clip });
   model.siteRings.forEach((ring) => {
@@ -429,32 +381,6 @@ function draw3d(model) {
     const pts = ring.map(([x, y]) => new THREE.Vector3(x, 0.12, -y));
     scene.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), siteEdge));
   });
-  // 그린 주차장 외곽(파란 선) + 램프 시작점(빨간 공)
-  const og = draw.shown;
-  if (og && og.center && og.pts && og.pts.length >= 3) {
-    const kx = 111320 * Math.cos((og.center.y * Math.PI) / 180);
-    const ky = 110540;
-    const loc = ([x, y]) => model.toLocal([og.center.x + x / kx, og.center.y + y / ky]);
-    const pts = og.pts.map((q) => { const [x, y] = loc(q); return new THREE.Vector3(x, 0.4, -y); });
-    scene.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x1f4e79, linewidth: 2 })));
-    const fill = new THREE.Mesh(new THREE.ShapeGeometry(shapeOf(og.pts.map(loc))), new THREE.MeshBasicMaterial({ color: 0x1f4e79, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide }));
-    fill.rotation.x = -Math.PI / 2;
-    fill.position.y = 0.3;
-    scene.add(fill);
-    if (og.ramp) {
-      const [x, y] = loc(og.ramp);
-      const ball = new THREE.Mesh(new THREE.SphereGeometry(Math.max(1.5, R / 60), 20, 14), new THREE.MeshBasicMaterial({ color: 0xe0312a }));
-      ball.position.set(x, Math.max(1.5, R / 60), -y);
-      scene.add(ball);
-      if (og.rampTip) {
-        const [tx, ty] = loc(og.rampTip);
-        const hgt = Math.max(1.5, R / 60);
-        const dirV = new THREE.Vector3(tx - x, 0, -(ty - y));
-        const len = dirV.length();
-        if (len > 0.5) scene.add(new THREE.ArrowHelper(dirV.normalize(), new THREE.Vector3(x, hgt, -y), len, 0xe0312a, Math.min(4, len * 0.35), Math.min(2.5, len * 0.2)));
-      }
-    }
-  }
   const mat = new THREE.MeshLambertMaterial({ color: 0xc9c4ba });
   const edgeMat = new THREE.LineBasicMaterial({ color: 0x8a8578 });
   model.buildings.forEach((b) => {
@@ -507,6 +433,7 @@ function setRect(b) {
 function finishRect(raw) {
   const size = boxSize(raw);
   if (size.w < 30 || size.d < 30) {
+    // 그냥 클릭(드래그 아님)이면 사각형을 안 남김
     if (ctx.prevBox && ctx.userBox) setRect(ctx.prevBox);
     else if (rect) { rect.remove(); rect = null; }
     $("context-area").textContent = "영역이 너무 작습니다. 다시 그려 주세요.";
@@ -516,27 +443,137 @@ function finishRect(raw) {
   setRect(box);
   if (clamped) $("context-area").textContent = areaText(box, ` (한 변 최대 ${MAX_SIDE}m로 줄임)`);
   ctx.prevBox = box;
+  ctx.bbox = box;
   ctx.userBox = true;
   // 영역을 고르면 바로 2D로 넘어간다
   setMode("2d");
 }
 
-// 왼쪽 드래그 = 영역 그리기, 오른쪽 드래그 = 지도 이동, 휠 = 확대·축소
-function ensureMap() {
+function ensureZoneOverlay() {
   const L = window.L;
+  if (!map || zoneOverlay) return zoneOverlay;
+  const layers = {};
+  zoneWmsLayers().forEach((z) => {
+    layers[z.id] = L.tileLayer.wms(WMS_URL(), {
+      version: "1.3.0",
+      layers: z.layers,
+      styles: z.styles,
+      format: "image/png",
+      transparent: true,
+      opacity: 0.55,
+      maxZoom: 21,
+      minZoom: ZONE_COLOR_ZOOM,
+      key: vworldKey(),
+      domain: vworldDomain(),
+      attribution: "용도지역 © 브이월드",
+    });
+  });
+  zoneOverlay = L.layerGroup();
+  Object.values(layers).forEach((ly) => zoneOverlay.addLayer(ly));
+  return zoneOverlay;
+}
+
+function syncZoneOverlay() {
+  if (!map) return;
+  const group = ensureZoneOverlay();
+  const show = map.getZoom() >= ZONE_COLOR_ZOOM;
+  if (show) {
+    if (!map.hasLayer(group)) group.addTo(map);
+  } else if (map.hasLayer(group)) {
+    map.removeLayer(group);
+  }
+  if (zoneLegendEl) zoneLegendEl.hidden = !show;
+  const status = $("context-status");
+  if (status && ctx && ctx.pickMode) {
+    status.textContent = show
+      ? `줌 ${map.getZoom()} · 용도지역 색 표시 중. 필지를 클릭하면 주소·용도지역을 채웁니다. (휠=확대/축소)`
+      : `줌 ${map.getZoom()} · 휠로 ${ZONE_COLOR_ZOOM} 이상 확대하면 용도지역 색이 나타납니다. 클릭=위치 선택 · 우클릭 드래그=이동`;
+  }
+}
+
+function ensureZoneLegend() {
+  if (zoneLegendEl || !map) return;
+  const L = window.L;
+  const Control = L.Control.extend({
+    onAdd() {
+      const div = L.DomUtil.create("div", "cx-zone-legend");
+      div.innerHTML = `
+        <strong>용도지역</strong>
+        <span class="z-res">주거</span>
+        <span class="z-com">상업</span>
+        <span class="z-ind">공업</span>
+        <span class="z-grn">녹지·관리</span>
+        <em>줌 ${ZONE_COLOR_ZOOM}+</em>`;
+      div.hidden = true;
+      zoneLegendEl = div;
+      L.DomEvent.disableClickPropagation(div);
+      return div;
+    },
+  });
+  map.addControl(new Control({ position: "bottomleft" }));
+}
+
+// 왼쪽 드래그 = 영역 그리기(주변 매스) / 클릭 = 대지 선택(찾기 모드)
+// 오른쪽 드래그 = 지도 이동, 휠 = 확대·축소
+async function ensureMap() {
+  const L = await loadLeaflet();
   if (!L) throw new Error("지도 라이브러리(Leaflet)를 불러오지 못했습니다");
   if (map) return map;
-  map = L.map("context-map", { zoomControl: true, attributionControl: true, dragging: false, boxZoom: false, doubleClickZoom: false, maxZoom: 22, wheelPxPerZoomLevel: 90 });
-  // 타일은 19단계까지, 그 위(외곽을 세밀하게 그릴 때)는 19단계 타일을 확대해서 22단계까지
+  map = L.map("context-map", {
+    zoomControl: true,
+    attributionControl: true,
+    dragging: false,
+    boxZoom: false,
+    doubleClickZoom: false,
+    scrollWheelZoom: true,
+    minZoom: 6,
+    maxZoom: 22,
+  });
   const opts = { maxZoom: 22, maxNativeZoom: 19, minZoom: 6, referrerPolicy: "no-referrer", attribution: "© 브이월드(국토교통부)" };
-  const base = L.tileLayer(WMTS("Base"), opts).addTo(map);
+  const base = L.tileLayer(WMTS("Base"), opts);
   const sat = L.tileLayer(WMTS("Satellite"), opts);
-  L.control.layers({ "일반지도": base, "위성사진": sat }, null, { position: "topright" }).addTo(map);
+  // OSM.de: 브이월드·OSM.org 403·Carto 키요구 때도 키가 필요 없는 배경
+  const osm = L.tileLayer(OSM_URL(), {
+    maxZoom: 22, maxNativeZoom: 19,
+    attribution: "© OpenStreetMap contributors",
+  });
+  const esriSat = L.tileLayer(ESRI_IMAGERY_URL(), {
+    maxZoom: 22, maxNativeZoom: 19,
+    attribution: "Tiles © Esri",
+  });
+  osm.addTo(map);
+  let vworldBroken = false;
+  base.on("tileerror", () => {
+    if (vworldBroken) return;
+    vworldBroken = true;
+    if (map.hasLayer(base)) map.removeLayer(base);
+    if (!map.hasLayer(osm)) osm.addTo(map);
+  });
+  sat.on("tileerror", () => {
+    if (map.hasLayer(sat)) map.removeLayer(sat);
+    if (!map.hasLayer(esriSat)) esriSat.addTo(map);
+  });
+  // 브이월드가 살아 있으면 위에 덮어 한국 지적 느낌 유지
+  base.addTo(map);
+  L.control.layers(
+    { "일반지도": osm, "브이월드": base, "위성(ESRI)": esriSat, "위성(브이월드)": sat },
+    null,
+    { position: "topright" },
+  ).addTo(map);
+
+  ensureZoneOverlay();
+  ensureZoneLegend();
+  map.on("zoomend", syncZoneOverlay);
+  map.on("zoom", syncZoneOverlay);
 
   const el = $("context-map");
   el.addEventListener("contextmenu", (e) => e.preventDefault());
+  // 휠 줌이 폼 스크롤로 새지 않게
+  el.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
+
   let pan = null;
   let start = null;
+  let moved = false;
   el.addEventListener("mousedown", (e) => {
     if (e.target.closest(".leaflet-control")) return;
     if (drawHook && drawHook.down(e)) { e.preventDefault(); return; }
@@ -546,7 +583,10 @@ function ensureMap() {
       e.preventDefault();
     } else if (e.button === 0) {
       start = map.mouseEventToLatLng(e);
-      setRect({ w: start.lng, e: start.lng, s: start.lat, n: start.lat });
+      moved = false;
+      if (!ctx?.pickMode) {
+        setRect({ w: start.lng, e: start.lng, s: start.lat, n: start.lat });
+      }
       e.preventDefault();
     }
   });
@@ -555,30 +595,42 @@ function ensureMap() {
     if (pan) {
       map.panBy([pan.x - e.clientX, pan.y - e.clientY], { animate: false });
       pan = { x: e.clientX, y: e.clientY };
-    } else if (start) {
+    } else if (start && !ctx?.pickMode) {
+      moved = true;
       setRect(toBox(L.latLngBounds(start, map.mouseEventToLatLng(e))));
+    } else if (start && ctx?.pickMode) {
+      const cur = map.mouseEventToLatLng(e);
+      if (Math.hypot(cur.lat - start.lat, cur.lng - start.lng) > 0.00005) moved = true;
     }
   });
   window.addEventListener("mouseup", (e) => {
     if (drawHook) drawHook.up(e);
     if (pan) { pan = null; el.classList.remove("panning"); }
-    if (start) {
-      const raw = toBox(L.latLngBounds(start, map.mouseEventToLatLng(e)));
-      start = null;
-      finishRect(raw);
+    if (!start) return;
+    const end = map.mouseEventToLatLng(e);
+    const from = start;
+    start = null;
+    if (ctx?.pickMode) {
+      if (!moved && typeof ctx.onPick === "function") {
+        ctx.onPick({ x: end.lng, y: end.lat });
+      }
+      return;
     }
+    const raw = toBox(L.latLngBounds(from, end));
+    finishRect(raw);
   });
   map.on("move zoom zoomend resize", () => { if (drawHook) drawHook.redraw(); });
   return map;
 }
 
 // ── 지도 위 외곽 그리기(sketch.js가 씀) ──
-// 좌표: 조회 지점(ctx.point) 기준 m. 그림은 지도 위에 겹친 SVG(화면 픽셀)에 그린다.
+// 좌표: 조회 지점(ctx.point) 기준 m(동 +x, 북 +y). 그림은 지도 위에 겹친 SVG(화면 픽셀)에 그린다.
 let drawHook = null;
 let outlineLayer = null;
-export function mapDrawApi() {
+let outlineGeo = null;   // { center: {x,y} 경위도, pts: [[x,y]] m }
+export async function mapDrawApi() {
   if (!ctx) return null;
-  const m = ensureMap();
+  const m = await ensureMap();
   const el = $("context-map");
   let svg = document.getElementById("cx-draw-svg");
   if (!svg) {
@@ -609,44 +661,41 @@ export function mapDrawApi() {
       svg.style.display = hook ? "" : "none";
       el.classList.toggle("drawing", !!hook);
       $("context-view").classList.toggle("drawing-outline", !!hook);
-      // 그리는 동안 지도 키보드(클릭하면 지도에 초점) 끔 → 숫자 입력이 명령줄로 감
+      // 그리는 동안 지도 키보드 끔 → 숫자 입력이 명령줄로 감
       if (m.keyboard) { if (hook) { m.keyboard.disable(); el.blur(); } else m.keyboard.enable(); }
+      if (rect) { if (hook) rect.remove(); else rect.addTo(m); }
       if (outlineLayer) { if (hook) outlineLayer.remove(); else outlineLayer.addTo(m); }
+      // 그리기 창 크기(넓게 띄움)가 바뀌었으니 지도 크기 다시 맞춤
+      setTimeout(() => m.invalidateSize(), 0);
     },
   };
 }
-// 그린 외곽을 지도에 표시(그리기가 끝난 뒤)
+// 그린 주차장 외곽을 지도에 파란 면으로 표시
+export function setParkOutlineGeo(geo) {
+  outlineGeo = geo && geo.center && geo.pts && geo.pts.length >= 3 ? geo : null;
+  showOutlineOnMap();
+}
 function showOutlineOnMap() {
   const L = window.L;
   if (!map || !L) return;
   if (outlineLayer) { outlineLayer.remove(); outlineLayer = null; }
-  const g = draw.shown;
-  if (!g || !g.center) return;
+  const g = outlineGeo;
+  if (!g) return;
   const kx = 111320 * Math.cos((g.center.y * Math.PI) / 180);
   const ky = 110540;
   const ll = ([x, y]) => [g.center.y + y / ky, g.center.x + x / kx];
-  outlineLayer = L.layerGroup([L.polygon(g.pts.map(ll), { color: "#1f4e79", weight: 3, fillColor: "#1f4e79", fillOpacity: 0.12, interactive: false })]);
-  // 램프 시작점(빨간 원)
-  if (g.ramp && g.rampTip) {
-    outlineLayer.addLayer(L.polyline([ll(g.ramp), ll(g.rampTip)], { color: "#e0312a", weight: 3, interactive: false }));
-    // 화살촉: 끝점에서 뒤로 비스듬히 두 선
-    const [ax, ay] = g.ramp; const [bx, by] = g.rampTip; const len = Math.hypot(bx - ax, by - ay) || 1;
-    const ux = (bx - ax) / len; const uy = (by - ay) / len; const h = Math.min(3, len * 0.35);
-    const wing = (sgn) => [bx - h * (ux * Math.cos(0.45) - sgn * uy * Math.sin(0.45)), by - h * (uy * Math.cos(0.45) + sgn * ux * Math.sin(0.45))];
-    outlineLayer.addLayer(L.polygon([ll(g.rampTip), ll(wing(1)), ll(wing(-1))], { color: "#e0312a", weight: 1, fillColor: "#e0312a", fillOpacity: 1, interactive: false }));
+  outlineLayer = L.polygon(g.pts.map(ll), { color: "#0f766e", weight: 3, fillColor: "#0f766e", fillOpacity: 0.12, interactive: false });
+  outlineLayer.bindTooltip("주차장 외곽", { permanent: true, direction: "center", className: "cx-tip" });
+  if (!drawHook) {
+    outlineLayer.addTo(map);
+    setTimeout(() => { map.invalidateSize(); map.fitBounds(outlineLayer.getBounds(), { padding: [30, 30], animate: false }); }, 60);
   }
-  if (g.ramp) {
-    const dot = L.circleMarker(ll(g.ramp), { radius: 8, color: "#fff", weight: 2.5, fillColor: "#e0312a", fillOpacity: 1, interactive: false });
-    dot.bindTooltip("램프 시작", { permanent: true, direction: "top", offset: [0, -8], className: "cx-tip cx-ramp-tip" });
-    outlineLayer.addLayer(dot);
-  }
-  if (!drawHook) outlineLayer.addTo(map);
 }
 
 let siteLayer = null;
 let accessLayer = null;
-function showMap() {
-  const m = ensureMap();
+async function showMap() {
+  const m = await ensureMap();
   const L = window.L;
   const p = ctx.point;
   if (marker) marker.setLatLng([p.y, p.x]);
@@ -673,12 +722,9 @@ function showMap() {
       ctx.viewSet = true;
     }
   }, 0);
-  // 처음 주소 조회 때는 기본 영역(사각형)을 그리지 않는다. 직접 드래그해서 고른 뒤에만 표시.
+  // 처음 주소 조회 때는 영역 사각형을 안 그림. 사용자가 드래그해서 고른 뒤에만 표시.
   if (ctx.userBox) setRect(ctx.bbox);
-  else {
-    if (rect) { rect.remove(); rect = null; }
-    $("context-area").textContent = "왼쪽 드래그로 볼 영역을 그리면 2D로 넘어갑니다 (안 그리면 대지 주변 기본 범위)";
-  }
+  else if (rect) { rect.remove(); rect = null; }
 }
 
 // ── 화면 전환 ──
@@ -690,8 +736,15 @@ async function setMode(mode) {
   $("context-area").hidden = mode !== "map";
   if (mode !== "3d") stop3d();
   if (mode === "map") {
-    $("context-status").textContent = "왼쪽 드래그 = 영역 선택 · 오른쪽 드래그 = 지도 이동 · 휠 = 확대/축소 → 2D·3D로 보기 (한 변 최대 1km)";
-    showMap();
+    $("context-status").textContent = ctx?.pickMode
+      ? `클릭 = 대지 선택 · 우클릭 드래그 = 이동 · 휠 = 확대/축소 (줌 ${ZONE_COLOR_ZOOM}+ 에서 용도지역 색)`
+      : "왼쪽 드래그 = 영역 선택 · 오른쪽 드래그 = 지도 이동 · 휠 = 확대/축소 → 2D·3D로 보기 (한 변 최대 1km)";
+    try {
+      await showMap();
+      syncZoneOverlay();
+    } catch (e) {
+      $("context-status").textContent = `지도 불러오기 실패: ${e && e.message ? e.message : e}`;
+    }
     return;
   }
   $("context-status").textContent = "선택 영역의 필지·건물을 불러오는 중…";
@@ -703,31 +756,101 @@ async function setMode(mode) {
     const model = prepare(data, ctx.site);
     const size = boxSize(b);
     const full = (data.buildings.length >= MAX_FEATURES || data.parcels.length >= MAX_FEATURES) ? ` · 자료가 ${MAX_FEATURES}개를 넘어 일부만 표시(영역을 줄여 보세요)` : "";
-    $("context-status").textContent = `영역 ${Math.round(size.w)} × ${Math.round(size.d)}m · 필지 ${data.parcels.length}개 · 건물 ${model.buildings.length}동${full} · 높이 자료가 없으면 지상층수 × 층고(주거 3.0m · 업무·상업·교육 4.0m · 그 밖 3.3m) · 출처: 브이월드`;
-    if (mode === "2d") draw2d(model); else draw3d(model);
+    const miss = (data.partialErrors || []).length ? ` · ⚠ 일부 자료를 못 받음(${data.partialErrors.map((t) => t.split(":")[0]).join("·")}) — 다시 누르면 재시도` : "";
+    if (miss) cache = null;   // 다음에 다시 받아 보도록
+    $("context-status").textContent = `영역 ${Math.round(size.w)} × ${Math.round(size.d)}m · 필지 ${data.parcels.length}개 · 건물 ${model.buildings.length}동${full}${miss} · 높이 자료가 없으면 지상층수 × 층고(주거 3.0m · 업무·상업·교육 4.0m · 그 밖 3.3m) · 출처: 브이월드`;
+    if (mode === "2d") draw2d(model);
+    else await draw3d(model);
   } catch (e) {
-    $("context-status").textContent = `불러오기 실패: ${e && e.message ? e.message : e}`;
+    cache = null;
+    $("context-status").textContent = `불러오기 실패: ${e && e.message ? e.message : e} — 잠시 뒤 2D·3D를 다시 눌러 보세요`;
   }
 }
 
 // point: {x, y} 경위도, site: parcelAt() 결과(없어도 됨), mode: "map" | "2d" | "3d"
 export function openContext(point, site, mode = "map", title = "", access = null) {
-  const same = ctx && ctx.point.x === point.x && ctx.point.y === point.y;
-  if (!same) { ctx = { point, site, title, access, bbox: boxAround(point.x, point.y, 200), viewSet: false }; cache = null; }
-  else { ctx.site = site || ctx.site; ctx.access = access || ctx.access; }
+  const same = ctx && ctx.point && ctx.point.x === point.x && ctx.point.y === point.y && !ctx.pickMode;
+  if (!same) {
+    ctx = { point, site, title, access, bbox: boxAround(point.x, point.y, 200), viewSet: false, pickMode: false, onPick: null };
+    cache = null;
+  } else {
+    ctx.site = site || ctx.site;
+    ctx.access = access || ctx.access;
+    ctx.pickMode = false;
+    ctx.onPick = null;
+  }
   $("context-title").textContent = title ? `주변 매스 · ${title}` : "주변 매스";
   $("context-view").hidden = false;
   setMode(mode);
 }
 
+/**
+ * 주소 단계용: 지도를 열고 클릭한 지점을 onPick({x,y})로 돌려준다.
+ * point가 없으면 서울 시청 근처를 기본으로 연다.
+ */
+export function openSitePicker(point, onPick, title = "지도에서 대지 찾기") {
+  const p = point && Number.isFinite(point.x) && Number.isFinite(point.y)
+    ? point
+    : { x: 126.978, y: 37.5665 };
+  ctx = {
+    point: p,
+    site: null,
+    title,
+    access: null,
+    bbox: boxAround(p.x, p.y, 400),
+    viewSet: false,
+    pickMode: true,
+    onPick: typeof onPick === "function" ? onPick : null,
+  };
+  cache = null;
+  $("context-title").textContent = title;
+  $("context-view").hidden = false;
+  // 찾기 모드에서는 지도만
+  ["map", "2d", "3d"].forEach((k) => {
+    $(`context-${k}`).hidden = k !== "map";
+    $(`context-mode-${k}`).classList.toggle("on", k === "map");
+    if (k !== "map") $(`context-mode-${k}`).hidden = true;
+  });
+  $("context-area").hidden = true;
+  setMode("map");
+  // 모드 버튼 다시 보이기 위해 close 시 복구
+}
+
 export function closeContext() {
   stop3d();
   $("context-view").hidden = true;
+  if (ctx) {
+    ctx.pickMode = false;
+    ctx.onPick = null;
+  }
+  ["2d", "3d"].forEach((k) => {
+    const btn = $(`context-mode-${k}`);
+    if (btn) btn.hidden = false;
+  });
+}
+
+export function updatePickerMarker(point, label = "") {
+  if (!point || !map) return;
+  ctx = ctx || {};
+  ctx.point = point;
+  const L = window.L;
+  if (marker) marker.setLatLng([point.y, point.x]);
+  else marker = L.circleMarker([point.y, point.x], { radius: 6, color: "#7a3e0a", weight: 2, fillColor: "#e8a25c", fillOpacity: 1, interactive: false }).addTo(map);
+  marker.unbindTooltip();
+  marker.bindTooltip(label || "선택한 대지", { permanent: true, direction: "top", offset: [0, -8], className: "cx-tip" });
+  map.panTo([point.y, point.x]);
+  syncZoneOverlay();
 }
 
 export function bindContextDialog() {
   $("context-close").addEventListener("click", closeContext);
   $("context-mode-map").addEventListener("click", () => setMode("map"));
-  $("context-mode-2d").addEventListener("click", () => setMode("2d"));
-  $("context-mode-3d").addEventListener("click", () => setMode("3d"));
+  $("context-mode-2d").addEventListener("click", () => {
+    if (ctx?.pickMode) return;
+    setMode("2d");
+  });
+  $("context-mode-3d").addEventListener("click", () => {
+    if (ctx?.pickMode) return;
+    setMode("3d");
+  });
 }

@@ -1,13 +1,30 @@
-import { outlineProblem } from "./outline.js?v=306";
-import { chargerRect, boltPoints, stallTag } from "./stallMarks.js?v=306";
-import { edgePoint, pickEdge, rampFootprint, rampShape, siteMarginsOf } from "./layout.js?v=306";
-import { moveOpening, moveRamp, placeOpening, placeRamp, selectCore, selectItem, settleAfterDrag, state, subscribe, updateCore } from "./state.js?v=306";
+const stairsOf = (it) => (it ? (it.stairs || (it.stair ? [it.stair] : [])) : []);
+import { chargerRect, boltPoints } from "./stallMarks.js?v=489";
+import {
+  coreInterior, edgePoint, pickCoreDoorSide, pickEdge, rampFootprint, rampShape,
+  rampsForLevel, siteMarginsOf, stairCoreInterior, coreInteriorOf, rampOutsidePlate, coreGridLines, rampKeepOut,
+} from "./layout.js?v=489";
+import {
+  analyzeOnPlate, buildChain, slopePlan, usesModuleLayout,
+} from "./rampModules.js?v=489";
+import {
+  polygonFromPlate, snapPoint, edgeLengths, polygonArea,
+} from "./polygon.js?v=489";
+import {
+  emit, moveLowerRamp, moveOpening, moveRamp, moveRampFree, placeOpening, placeRamp,
+  selectCore, selectItem, setParkPolygon, state, subscribe, summary, updateCore,
+  toggleStallAt,
+} from "./state.js?v=489";
+import { floorRampSymbols } from "./rampCut.js?v=489";
 
 const camera = { x: 0, y: 0, scale: 12 };
 let fittedKey = "";
 let drag = null;
+let itemSel = null;   // 코어 안에서 한 번 클릭해 고른 승강기·계단 {index, label}
 const overlayCache = new Map();
 let requestDraw = () => {};
+let hoverScreen = null;   // 램프 단계 십자선(화면 좌표 + 월드 좌표)
+let hoverRaf = 0;
 
 const PHASE = { perimeter: 1, loop: 2, inner: 3, column: 4, bypass: 5, arrow: 6 };
 
@@ -33,10 +50,10 @@ export function mountPlan(canvas) {
     const dpr = window.devicePixelRatio || 1;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, rect.width, rect.height);
-    ctx.fillStyle = "#e7e1d6";
+    ctx.fillStyle = "#f1f5f9";
     ctx.fillRect(0, 0, rect.width, rect.height);
     if (!state.plate) {
-      drawPreview(ctx, rect);
+      drawPreviewShell(ctx, rect);
       return;
     }
     const key = `${state.plate.width}x${state.plate.depth}:${state.overlay.mode}:${Math.round(rect.width)}x${Math.round(rect.height)}`;
@@ -71,24 +88,19 @@ export function mountPlan(canvas) {
       ctx.restore();
     }
     paintNorth(ctx, rect);
+    drawCrosshair(ctx, rect);
   };
 
   const paint = (ctx) => {
     const plate = state.plate;
-    const outline = validOutline(plate);
-    if (outline) {
-      // 외곽 다각형: 감싸는 직사각형 중 바깥은 회색 빗금(못 쓰는 땅), 안쪽만 흰 바닥
-      ctx.fillStyle = "#e4dfd6";
-      ctx.fillRect(0, 0, plate.width, plate.depth);
-      ctx.fillStyle = "#fbfaf7";
-      ctx.beginPath();
-      outline.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-      ctx.closePath();
-      ctx.fill();
-    } else {
-      ctx.fillStyle = "#fbfaf7";
-      ctx.fillRect(0, 0, plate.width, plate.depth);
-    }
+    const poly = polygonFromPlate(plate);
+    // (2026-12-01) 램프 단계: 대지 지도를 바닥에 깔아 도로 쪽을 보며 램프를 찍게
+    const mapOn = drawSiteMap(ctx, plate);
+    ctx.fillStyle = mapOn ? "rgba(251, 250, 247, 0.82)" : "#fbfaf7";
+    ctx.beginPath();
+    poly.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.fill();
 
     drawOverlay(ctx, plate);
     drawSite(ctx, plate);
@@ -100,28 +112,86 @@ export function mountPlan(canvas) {
       ctx.fillRect(aisle.x, aisle.y, aisle.w, aisle.d);
     });
 
+    // 보행 통로(코어 문 ↔ 차로): 연한 파랑 + 점선
+    (state.walkways || []).forEach((w) => {
+      ctx.fillStyle = "rgba(147, 197, 253, 0.45)";
+      ctx.fillRect(w.x, w.y, w.w, w.d);
+      ctx.save();
+      ctx.strokeStyle = "#3b82f6";
+      ctx.lineWidth = 1 / camera.scale;
+      ctx.setLineDash([4 / camera.scale, 3 / camera.scale]);
+      ctx.strokeRect(w.x, w.y, w.w, w.d);
+      ctx.restore();
+    });
+    if ((state.walkways || []).length) {
+      const big = state.walkways.reduce((a, b) => (a.w * a.d >= b.w * b.d ? a : b));
+      label(ctx, "보행 통로", big.x + big.w / 2, big.y + big.d / 2, "#1d4ed8", Math.max(big.w, big.d), Math.min(big.w, big.d) * 1.6);
+    }
+
+    // 층별 보기: 그 층 램프 자리에 걸린 칸은 그 층에서 빼고 그림(B2↓ 층간 램프가 다른 쪽일 때)
+    const floorBlocks = floorRampBlocks(plate);
+    const onRamp = (st) => floorBlocks.some((b) => st.x < b.x + b.w - 0.05 && st.x + st.w > b.x + 0.05 && st.y < b.y + b.d - 0.05 && st.y + st.d > b.y + 0.05);
+    state.floorHidden = 0;
+    // 손으로 뺀 칸: 점선으로 자리만(Shift+클릭으로 되살림)
+    if ((state.removedStalls || []).length && state.allStalls) {
+      const rmSet = new Set(state.removedStalls);
+      ctx.save();
+      ctx.setLineDash([4 / camera.scale, 3 / camera.scale]);
+      ctx.strokeStyle = "rgba(220, 38, 38, 0.8)";
+      ctx.lineWidth = 1.5 / camera.scale;
+      state.allStalls.forEach((st) => {
+        const k = `${Math.round((st.x + st.w / 2) * 10) / 10},${Math.round((st.y + st.d / 2) * 10) / 10}`;
+        if (rmSet.has(k)) ctx.strokeRect(st.x, st.y, st.w, st.d);
+      });
+      ctx.restore();
+    }
     state.stalls.forEach((stall) => {
       if (!shown(stall.phase)) return;
-      ctx.fillStyle = stallFill(stall);
-      ctx.strokeStyle = "#8a8478";
-      ctx.lineWidth = 1 / camera.scale;
+      if (floorBlocks.length && onRamp(stall)) { state.floorHidden += 1; return; }
+      const type = stall.parallel || stall.type === "parallel" ? "parallel" : (stall.type || "general");
+      ctx.fillStyle = type === "disabled" ? "rgba(59, 130, 246, 0.38)"
+        : type === "extended" ? "rgba(134, 239, 172, 0.45)"
+          : type === "eco" ? "rgba(234, 179, 8, 0.4)"
+            : type === "parallel" ? "rgba(148, 163, 184, 0.4)"
+              : "#f7f4ee";
+      ctx.strokeStyle = type === "disabled" ? "#1d4ed8"
+        : type === "extended" ? "#15803d"
+          : type === "eco" ? "#a16207"
+            : type === "parallel" ? "#475569"
+              : "#8a8478";
+      // 확장형은 폭 차이(0.1m)가 안 보여서 굵은 테두리로
+      ctx.lineWidth = (type === "extended" ? 2.6 : 1) / camera.scale;
       ctx.fillRect(stall.x, stall.y, stall.w, stall.d);
       ctx.strokeRect(stall.x, stall.y, stall.w, stall.d);
-      // 확장형(2.6m)은 일반형(2.5m)과 폭 차이가 0.1m뿐이라 눈에 안 띈다 → 굵은 초록 테두리 + 폭 치수로 구분
-      if (stall.type === "extended") {
-        ctx.strokeStyle = "#2f7a3e";
-        ctx.lineWidth = 2.4 / camera.scale;
-        const inset = 1.2 / camera.scale;
-        ctx.strokeRect(stall.x + inset, stall.y + inset, stall.w - 2 * inset, stall.d - 2 * inset);
+      if (type === "extended" && camera.scale > 9) {
+        ctx.save(); ctx.fillStyle = "#15803d"; ctx.font = `${0.55}px sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        const cx = stall.x + stall.w / 2; const cy = stall.y + stall.d / 2;
+        ctx.translate(cx, cy); ctx.scale(1, -1); ctx.fillText("2.6m", 0, 0); ctx.restore();
+      }
+      if (type === "eco") {
+        // 전기차 충전기: 칸 뒤쪽(차로 반대편) 짙은 상자 + 노란 번개
+        const r = chargerRect(stall);
+        ctx.fillStyle = "#1f2937"; ctx.fillRect(r.x, r.y, r.w, r.d);
+        const bp = boltPoints({ x: r.x, y: r.y, w: Math.max(r.w, r.d), d: Math.max(r.w, r.d) });
+        const cx = r.x + r.w / 2; const cy = r.y + r.d / 2; const bx = r.x + Math.max(r.w, r.d) / 2; const by = r.y + Math.max(r.w, r.d) / 2;
+        ctx.beginPath(); bp.forEach(([x, y], i) => { const px = x - bx + cx; const py = (y - by) * 0.5 + cy; if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py); });
+        ctx.closePath(); ctx.fillStyle = "#facc15"; ctx.fill();
       }
       ctx.strokeStyle = "#3e6b4e";
       ctx.lineWidth = 1.6 / camera.scale;
       aisleMark(ctx, stall);
-      if (stall.eco) drawCharger(ctx, stall);
-      const tag = stallTag(stall);
-      if (tag && camera.scale > 6) label(ctx, tag, stall.x + stall.w / 2, stall.y + stall.d / 2, "#1f3a5f");
-      if (stall.type === "extended" && camera.scale > 14) smallLabel(ctx, `${Math.min(stall.w, stall.d).toFixed(1)}m`, stall, "#2f7a3e");
     });
+    {
+      const note = typeof document !== "undefined" && document.getElementById("floor-note");
+      if (note) {
+        const v = rampViewNow();
+        const total = state.stalls.length;
+        note.hidden = !(v === "entry" || v === "lower") || !total || document.body.dataset.wizard === "5";
+        note.textContent = v === "lower"
+          ? `B2 이하 한 층: ${total - state.floorHidden}대${state.floorHidden ? ` (층간 램프 자리 ${state.floorHidden}칸 빠짐)` : ""}`
+          : `B1: ${total}대`;
+      }
+    }
     if (state.debugColumns) {
       (state.columnConflicts || []).forEach((stall) => {
         ctx.fillStyle = "rgba(180, 36, 24, 0.55)";
@@ -133,62 +203,280 @@ export function mountPlan(canvas) {
     }
 
     const blockedRamps = new Set(state.issues.filter((issue) => issue.type === "ramp").map((issue) => issue.id));
-    state.ramps.forEach((ramp) => {
-      // 내부형은 직선 또는 직선+곡선(+직선) 모양. 외부형은 기존 사각형.
+    const groundDraw = rampsForLevel(state.ramps, plate, 0, "same", state.lowerRampOverrides);
+    const lowerMode = state.lowerRampMode || (plate && plate.lowerRampMode) || "alternate";
+    const lowers = rampsForLevel(state.ramps, plate, 1, lowerMode, state.lowerRampOverrides)
+      .map((r) => ({ ...r, _lower: true }));
+    // 램프·코어 단계에서는 고른 램프만(출입·층간이 한 평면에 겹치지 않게)
+    const view = rampViewNow();
+    // (2026-11-29) 평면 절단(바닥+1.5m): B1 = 지상→B1 램프(내려옴·절단) + B1→B2 램프(내려감·실선),
+    // B2↓ = B1→B2(내려옴·절단) + B2→B3(내려감). 고를 수 있는 건 지금처럼 보기별 한 종류만.
+    let floors = 1;
+    try { floors = Math.max(1, Number(globalThis.__cutFloors) || Number(summary().floors) || 1); } catch (e) { floors = 1; }
+    const fi = view === "lower" ? 1 : 0;
+    const sym = view === "none" ? { arrive: [], depart: [] }
+      : floorRampSymbols(state.ramps, plate, fi, Math.max(floors, fi + 1), lowerMode, state.lowerRampOverrides);
+    const arriveList = view === "none" ? [] : (fi === 0 ? groundDraw : lowers);
+    const departList = view === "none" || fi + 1 >= floors ? []
+      : rampsForLevel(state.ramps, plate, fi + 1, lowerMode, state.lowerRampOverrides).map((r) => ({ ...r, _lower: true, _depart: true }));
+    const symOf = (ramp, list) => list.find((x) => x.ramp.id === ramp.id) || null;
+    const excludeClip = (polys) => {
+      if (!polys || !polys.length) return false;
+      ctx.beginPath();
+      ctx.rect(-1e5, -1e5, 2e5, 2e5);
+      polys.forEach((poly) => { poly.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); });
+      ctx.clip("evenodd");
+      return true;
+    };
+    const includeClip = (polys) => {
+      ctx.beginPath();
+      polys.forEach((poly) => { poly.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); });
+      ctx.clip("nonzero");
+    };
+    const drawOneRamp = (ramp) => {
+      const selected = ramp._depart ? false : ramp._lower
+        ? state.selection?.type === "lowerRamp" && state.selection.id === (ramp.groundId ?? ramp.id - 1000)
+        : state.selection?.type === "ramp" && state.selection.id === ramp.id;
+      const selMod = selected ? state.selection?.module : null;
+      const blocked = blockedRamps.has(ramp.id);
+      const lower = ramp._lower;
+      const useMod = !lower && ramp.modules?.length && usesModuleLayout(ramp, plate, null);
+      if (useMod || (ramp.modules?.length && !lower)) {
+        drawModuleRamp(ctx, ramp, plate, { selected, selMod, blocked, lower, camera });
+        return;
+      }
       const shape = rampShape(ramp, plate);
-      const selected = state.selection?.type === "ramp" && state.selection.id === ramp.id;
-      const blocked = blockedRamps.has(ramp.id) || (shape.kind === "curved" && !shape.ok);
-      ctx.fillStyle = blocked ? "rgba(180, 40, 32, 0.35)" : "rgba(168, 116, 42, 0.34)";
-      ctx.strokeStyle = blocked ? "#b42318" : selected ? "#1e1a16" : "#a8742a";
+      const footprint = shape.footprint || rampFootprint(ramp, plate);
+      ctx.fillStyle = blocked ? "rgba(180, 40, 32, 0.35)" : (lower ? "rgba(61, 107, 79, 0.28)" : "rgba(168, 116, 42, 0.34)");
+      ctx.strokeStyle = blocked ? "#b42318" : selected ? "#1e1a16" : (lower ? "#3d6b4f" : "#a8742a");
       ctx.lineWidth = (blocked || selected ? 2.6 : 1.5) / camera.scale;
-      shape.polygons.forEach((poly) => {
-        ctx.beginPath();
-        poly.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      });
-      if (shape.path.length > 1) {
-        ctx.save();
-        ctx.setLineDash([0.6, 0.5]);
-        ctx.lineWidth = 1 / camera.scale;
-        ctx.beginPath();
-        shape.path.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-        ctx.stroke();
-        ctx.restore();
+      ctx.setLineDash([]);
+      if (shape.polygons && shape.polygons.length) {
+        shape.polygons.forEach((poly, pi) => {
+          if (!poly || poly.length < 3) return;
+          ctx.beginPath();
+          poly.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+          ctx.closePath();
+          // 나선형(원형) 고리: 안쪽 원은 구멍
+          if (pi === 0 && shape.ringHole && shape.ringHole.length > 2) {
+            shape.ringHole.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+            ctx.closePath();
+            ctx.fill("evenodd");
+          } else ctx.fill();
+          ctx.stroke();
+        });
+      } else {
+        ctx.fillRect(footprint.x, footprint.y, footprint.w, footprint.d);
+        ctx.strokeRect(footprint.x, footprint.y, footprint.w, footprint.d);
       }
-      const first = shape.pieces[0];
-      label(ctx, shape.kind === "curved" ? "곡선 램프" : "램프", first.x + first.w / 2, first.y + first.d / 2, "#7a5418");
-      // 내부형: 모든 층에서 같은 위치. 순환 차로 모서리에서 들어가고(입구), 반대쪽 끝으로 도착한다.
-      if ((ramp.placement || "internal") === "internal" && shape.path.length > 1) {
-        const start = shape.path[0];
-        const end = shape.path[shape.path.length - 1];
-        label(ctx, "▼입출구", start.x, start.y, "#1f6b62");
-        label(ctx, "도착▶", end.x, end.y, "#b5522a");
-      }
+      if (!ramp._depart) label(ctx, lower ? "층간 램프" : "램프", footprint.x + footprint.w / 2, footprint.y + footprint.d / 2, lower ? "#3d6b4f" : "#7a5418");
+    };
+    const arriveSyms = sym.arrive;
+    // 1) 내려가는 램프(바닥 아래, 실선) — 내려오는 램프의 실선 부분(그 위 바닥면)에 가려지는 곳은 뺌
+    departList.forEach((ramp) => {
+      ctx.save();
+      excludeClip(arriveSyms.flatMap((a) => a.solid));
+      drawOneRamp(ramp);
+      ctx.restore();
     });
+    // 2) 내려오는 램프: 절단면 위 부분은 빼고 그린 뒤 숨은선(점선)·절단선
+    arriveList.forEach((ramp) => {
+      const a = symOf(ramp, arriveSyms);
+      if (!a || !a.hiddenClip.length) {
+        drawOneRamp(ramp);
+      } else {
+        // 절단면 아래(실선) 부분 + 두 영역 밖(입·출구 표시 등). 나선처럼 위·아래가 평면에서 겹치면 아래(실선)가 보인다.
+        ctx.save(); includeClip(a.solidClip); drawOneRamp(ramp); ctx.restore();
+        ctx.save(); excludeClip(a.hiddenClip); excludeClip(a.solidClip); drawOneRamp(ramp); ctx.restore();
+      }
+      if (!a) return;
+      ctx.save();
+      ctx.strokeStyle = ramp._lower ? "#3d6b4f" : "#7a5418";
+      ctx.lineWidth = 1.2 / camera.scale;
+      ctx.setLineDash([0.7, 0.45]);
+      a.hiddenEdges.forEach((ln) => { ctx.beginPath(); ln.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.stroke(); });
+      ctx.setLineDash([]);
+      if (a.cut) {
+        ctx.strokeStyle = "#1e1a16";
+        ctx.lineWidth = 1.6 / camera.scale;
+        ctx.beginPath(); a.cut.line.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.stroke();
+      }
+      ctx.restore();
+    });
+    // 3) UP / DN 표시(화살표 + 최대 경사)
+    arriveSyms.concat(sym.depart).forEach((a) => drawRampTag(ctx, a.tag, camera));
+    if (drag && drag.mode === "ramp" && drag.preview) drawRampGhost(ctx, drag, plate);
 
-    state.cores.forEach((core, index) => {
+    let stairNo = 0;
+    // 램프 단계(4)에서는 코어를 아직 안 보여 줌 — 코어는 다음 단계에서 놓음
+    const hideCores = typeof document !== "undefined" && (document.body.dataset.wizard === "5"
+      || (document.body.dataset.wizard === "6" && !state.corePlaced && state.siteType !== "complex"));
+    (hideCores ? [] : state.cores).forEach((core, index) => {
       const selected = state.selection?.type === "core" && state.coreIndex === index;
-      ctx.fillStyle = "rgba(44, 74, 110, 0.16)";
-      ctx.strokeStyle = selected ? "#1e1a16" : "#2c4a6e";
+      const building = core.buildingId != null
+        ? (state.buildings || []).find((b) => b.id === core.buildingId)
+        : null;
+      if (building && building.tower) {
+        const tw = building.tower;
+        const tx = core.x + (tw.dx || 0);
+        const ty = core.y + (tw.dy || 0);
+        ctx.save();
+        ctx.setLineDash([0.9, 0.55]);
+        ctx.strokeStyle = "#6b5a45";
+        ctx.lineWidth = 1.2 / camera.scale;
+        if (building.blockUnder) {
+          hatchRect(ctx, tx, ty, tw.w, tw.d, "rgba(107, 90, 69, 0.12)");
+        }
+        ctx.strokeRect(tx, ty, tw.w, tw.d);
+        ctx.restore();
+        label(ctx, building.name, tx + tw.w / 2, ty + 1.2, "#6b5a45");
+      }
+      const stair = core.kind === "stair";
+      if (stair) stairNo += 1;
+      ctx.fillStyle = stair ? "rgba(90, 90, 90, 0.18)" : "rgba(44, 74, 110, 0.16)";
+      ctx.strokeStyle = selected ? "#1e1a16" : (stair ? "#555" : "#2c4a6e");
       ctx.lineWidth = (selected ? 2.6 : 1.8) / camera.scale;
       ctx.fillRect(core.x, core.y, core.w, core.d);
       ctx.strokeRect(core.x, core.y, core.w, core.d);
-      label(ctx, state.cores.length > 1 ? `코어 ${index + 1}` : "코어", core.x + core.w / 2, core.y + core.d / 2, "#2c4a6e");
-      // 출입문 표시(면 가운데 1.2m 굵은 선)
-      const f = core.doorFace;
-      if (f) {
-        const L = 1.2;
-        const T = 0.35;
-        const r = f === "n" ? { x: core.x + core.w / 2 - L / 2, y: core.y + core.d - T, w: L, d: T }
-          : f === "s" ? { x: core.x + core.w / 2 - L / 2, y: core.y, w: L, d: T }
-          : f === "e" ? { x: core.x + core.w - T, y: core.y + core.d / 2 - L / 2, w: T, d: L }
-          : { x: core.x, y: core.y + core.d / 2 - L / 2, w: T, d: L };
-        ctx.fillStyle = "#c2552d";
-        ctx.fillRect(r.x, r.y, r.w, r.d);
+      // 저장된 interior는 코어를 옮기기 전 자리일 수 있어 지금 코어 기준으로 다시 계산(사용자 편집 반영)
+      const interior = state.gridOnly !== false ? null : coreInteriorOf(core, state.aisles, state.plate?.blockRects);
+      if (interior) drawCoreInterior(ctx, interior, camera.scale);
+      if (interior && selected && itemSel && itemSel.index === index) {
+        const items = (interior.elevators || []).concat(stairsOf(interior));
+        const item = items.find((r) => r.label === itemSel.label);
+        if (item) {
+          ctx.save();
+          ctx.strokeStyle = "#0f766e";
+          ctx.lineWidth = 2 / camera.scale;
+          ctx.strokeRect(item.x, item.y, item.w, item.d);
+          const h = rotHandleOf(item);
+          ctx.fillStyle = "#ffffff";
+          ctx.beginPath();
+          ctx.arc(h.x, h.y, h.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+          label(ctx, "↻", h.x, h.y, "#0f766e");
+        }
       }
+      if (interior && selected && state.tool === "core" && interior.door) {
+        // 선택한 코어: 끌 수 있는 문 손잡이
+        const d = interior.door;
+        ctx.fillStyle = "#0f766e";
+        ctx.beginPath();
+        ctx.arc(d.x + d.w / 2, d.y + d.d / 2, 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const name = stair
+        ? `계단 ${stairNo}`
+        : (building ? building.name : `코어 ${index + 1}`);
+      // 안에 승강기·계단이 그려져 있으면 이름은 코어 위쪽 바깥에 — 가운데 찍으면 계단 글자를 덮음
+      const hasItems = interior && ((interior.elevators || []).length || stairsOf(interior).length);
+      if (hasItems) label(ctx, name, core.x + core.w / 2, core.y + core.d + 9 / camera.scale + 0.15, stair ? "#444" : "#2c4a6e");
+      else label(ctx, name, core.x + core.w / 2, core.y + core.d / 2, stair ? "#444" : "#2c4a6e");
     });
+
+    // 코어 단계: 고른 기둥 격자(1점쇄선) + 교점 기둥 미리보기 — 코어를 칸에 맞춰 놓을 수 있게
+    if (typeof document !== "undefined" && document.body.dataset.wizard === "6" && !(state.stalls && state.stalls.length)) {
+      try {
+        const { gx, gy } = coreGridLines(plate);
+        ctx.save();
+        ctx.strokeStyle = "rgba(100,116,139,0.55)";
+        ctx.lineWidth = 1 / camera.scale;
+        ctx.setLineDash([12 / camera.scale, 3 / camera.scale, 2 / camera.scale, 3 / camera.scale]);
+        gx.forEach((x) => { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, plate.depth); ctx.stroke(); });
+        gy.forEach((y) => { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plate.width, y); ctx.stroke(); });
+        ctx.setLineDash([]);
+        const cw = plate.columnWidth || 0.5; const cd = plate.columnDepth || cw;
+        ctx.fillStyle = "rgba(44,40,36,0.75)";
+        // 엔진과 같게: 외벽 줄 위(외벽이 받음)·램프와 진입·도착 6m 안에는 기둥을 세우지 않는다
+        const keep = rampKeepOut(state.ramps, plate);
+        gx.forEach((x) => gy.forEach((y) => {
+          if (x <= 0.7 || y <= 0.7 || x >= plate.width - 0.7 || y >= plate.depth - 0.7) return;
+          const col = { x: x - cw / 2, y: y - cd / 2, w: cw, d: cd };
+          if (keep.some((b) => col.x < b.x + b.w && col.x + col.w > b.x && col.y < b.y + b.d && col.y + col.d > b.y)) return;
+          const inCore = state.cores.some((c) => x > c.x + 0.05 && x < c.x + c.w - 0.05 && y > c.y + 0.05 && y < c.y + c.d - 0.05);
+          const removed = (state.removedCols || []).includes(`${Math.round(x * 100) / 100},${Math.round(y * 100) / 100}`);
+          if (removed) {
+            ctx.save(); ctx.strokeStyle = "rgba(185,28,28,0.8)"; ctx.lineWidth = 1.5 / camera.scale;
+            line(ctx, col.x, col.y, col.x + cw, col.y + cd); line(ctx, col.x + cw, col.y, col.x, col.y + cd);
+            ctx.restore();
+          } else if (!inCore) ctx.fillRect(col.x, col.y, cw, cd);
+        }));
+        // 기둥 간격 치수: 주차장 밖 위(가로)·오른쪽(세로)
+        {
+          let maxX = plate.width; let maxY = plate.depth;
+          state.ramps.forEach((ramp) => { try { const b = rampFootprint(ramp, plate); maxX = Math.max(maxX, b.x + b.w); maxY = Math.max(maxY, b.y + b.d); } catch (e) { /* 없음 */ } });
+          const ty = maxY + 2.4; const tx = maxX + 2.4; const tk = 0.35;
+          const col = "#475569";
+          ctx.strokeStyle = col; ctx.lineWidth = 1 / camera.scale;
+          line(ctx, gx[0], ty, gx[gx.length - 1], ty);
+          gx.forEach((x) => { line(ctx, x, ty - tk, x, ty + tk); line(ctx, x, plate.depth, x, ty - tk); });
+          for (let i = 0; i + 1 < gx.length; i += 1) {
+            const v = gx[i + 1] - gx[i];
+            if (v >= 1.2) label(ctx, `${Math.round(v * 100) / 100}`, (gx[i] + gx[i + 1]) / 2, ty + 1.0, col);
+          }
+          line(ctx, tx, gy[0], tx, gy[gy.length - 1]);
+          gy.forEach((y) => { line(ctx, tx - tk, y, tx + tk, y); line(ctx, plate.width, y, tx - tk, y); });
+          for (let i = 0; i + 1 < gy.length; i += 1) {
+            const v = gy[i + 1] - gy[i];
+            if (v >= 1.2) label(ctx, `${Math.round(v * 100) / 100}`, tx + 1.6, (gy[i] + gy[i + 1]) / 2, col);
+          }
+        }
+        ctx.restore();
+      } catch (e) { /* 격자 없음 */ }
+    }
+
+    // (2026-12-01) 코어 단계: 고른 코어 크기 조절 손잡이 · 끄는 중 미리보기
+    if (typeof document !== "undefined" && document.body.dataset.wizard === "6" && (state.corePlaced || state.coreSet)) {
+      const sel = state.selection?.type === "core" ? state.cores[state.coreIndex] : null;
+      const r = drag && drag.mode === "coreResize" ? drag.rect : sel;
+      if (r) {
+        ctx.save();
+        if (drag && drag.mode === "coreResize") {
+          ctx.fillStyle = "rgba(15, 118, 110, 0.18)";
+          ctx.strokeStyle = "#0f766e"; ctx.lineWidth = 2.4 / camera.scale;
+          ctx.setLineDash([6 / camera.scale, 4 / camera.scale]);
+          ctx.fillRect(r.x, r.y, r.w, r.d); ctx.strokeRect(r.x, r.y, r.w, r.d); ctx.setLineDash([]);
+          label(ctx, `${Math.round(r.w * 10) / 10} × ${Math.round(r.d * 10) / 10}m`, r.x + r.w / 2, r.y + r.d / 2, "#0f766e");
+        }
+        const hs = 9 / camera.scale;
+        ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#0f766e"; ctx.lineWidth = 2 / camera.scale;
+        [[r.x, r.y + r.d / 2], [r.x + r.w, r.y + r.d / 2], [r.x + r.w / 2, r.y], [r.x + r.w / 2, r.y + r.d], [r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.d], [r.x + r.w, r.y + r.d]].forEach(([hx, hy]) => {
+          ctx.fillRect(hx - hs / 2, hy - hs / 2, hs, hs); ctx.strokeRect(hx - hs / 2, hy - hs / 2, hs, hs);
+        });
+        ctx.restore();
+      }
+    }
+    // 코어 단계: 고른 크기 미리보기 · 목록에서 고른 코어 — 반투명으로 깜빡임
+    if (typeof document !== "undefined" && document.body.dataset.wizard === "6") {
+      const now = performance.now();
+      const pulse = 0.5 + 0.5 * Math.sin(now / 170);
+      const pv = state.corePreview;
+      if (pv) {
+        ctx.save();
+        ctx.fillStyle = `rgba(15, 118, 110, ${0.12 + 0.3 * pulse})`;
+        ctx.fillRect(pv.x, pv.y, pv.w, pv.d);
+        ctx.strokeStyle = `rgba(15, 118, 110, ${0.45 + 0.55 * pulse})`;
+        ctx.lineWidth = 2.4 / camera.scale;
+        ctx.setLineDash([6 / camera.scale, 4 / camera.scale]);
+        ctx.strokeRect(pv.x, pv.y, pv.w, pv.d);
+        ctx.setLineDash([]);
+        label(ctx, `${Math.round(pv.w * 10) / 10} × ${Math.round(pv.d * 10) / 10}m`, pv.x + pv.w / 2, pv.y + pv.d / 2, "#0f766e");
+        ctx.restore();
+      }
+      const fl = state.coreFlash;
+      const fc = fl && now < fl.until ? state.cores[fl.index] : null;
+      if (fc) {
+        ctx.save();
+        ctx.fillStyle = `rgba(234, 179, 8, ${0.1 + 0.35 * pulse})`;
+        ctx.fillRect(fc.x, fc.y, fc.w, fc.d);
+        ctx.strokeStyle = `rgba(202, 138, 4, ${0.5 + 0.5 * pulse})`;
+        ctx.lineWidth = 3 / camera.scale;
+        ctx.strokeRect(fc.x, fc.y, fc.w, fc.d);
+        ctx.restore();
+      }
+    }
 
     if (shown("column")) {
       state.columns.forEach((column) => {
@@ -202,101 +490,410 @@ export function mountPlan(canvas) {
     ctx.strokeStyle = "#1e1a16";
     ctx.lineWidth = 2 / camera.scale;
     if (external) ctx.setLineDash([0.6, 0.45]);
-    if (outline) {
-      ctx.beginPath();
-      outline.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-      ctx.closePath();
-      ctx.stroke();
-    } else ctx.strokeRect(0, 0, plate.width, plate.depth);
+    ctx.beginPath();
+    poly.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.stroke();
     ctx.restore();
+    // 편집 중 꼭짓점·변 길이
+    if (plateEditStep() && (state.plateShapeMode === "draw" || state.tool === "platePoly") && (state.parkPolygon || poly)) {
+      const edit = state.parkPolygon || poly;
+      const lens = edgeLengths(edit);
+      edit.forEach((p, i) => {
+        ctx.fillStyle = state.selection?.type === "plateVertex" && state.selection.index === i ? "#b42318" : "#1e1a16";
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 0.35, 0, Math.PI * 2);
+        ctx.fill();
+        const b = edit[(i + 1) % edit.length];
+        const mx = (p.x + b.x) / 2;
+        const my = (p.y + b.y) / 2;
+        label(ctx, `${lens[i].toFixed(1)}m`, mx, my, "#475569");
+      });
+      if (edit.length >= 3) {
+        label(ctx, `${polygonArea(edit).toFixed(0)}㎡`, edit.reduce((s, p) => s + p.x, 0) / edit.length,
+          edit.reduce((s, p) => s + p.y, 0) / edit.length, "#1e1a16");
+      }
+    }
 
     const blockedOpenings = new Set(state.issues.filter((issue) => issue.type === "opening").map((issue) => issue.id));
-    visibleOpenings().forEach((opening) => {
-      // 램프와 묶인 출입구는 입구·출구가 같은 자리라 "출입구" 하나만 그린다.
-      if (opening.linkedRamp && opening.kind === "out") return;
+    // 입구·출구가 같은 자리(겸용)면 글자 하나 «출입구»로 — 두 글자가 겹쳐 «출구»만 보이던 것
+    const shared = (o) => state.openings.some((q) => q !== o && q.edge === o.edge && q.kind !== o.kind
+      && Math.abs((q.t ?? q.at) - (o.t ?? o.at)) < 1.0);
+    state.openings.forEach((opening) => {
       const blocked = blockedOpenings.has(opening.id);
-      const color = blocked ? "#b42318" : opening.linkedRamp ? "#2f7a72" : opening.kind === "in" ? "#2f7a72" : "#b5522a";
-      const text = opening.linkedRamp ? "출입구" : opening.kind === "in" ? "입구" : "출구";
+      const both = shared(opening);
+      if (both && opening.kind === "out") return;
+      const color = blocked ? "#b42318" : opening.kind === "in" ? "#2f7a72" : "#b5522a";
+      const text = both ? "출입구" : opening.kind === "in" ? "입구" : "출구";
       drawOpening(ctx, opening, color, text);
     });
     dimension(ctx, plate);
-    drawClearance(ctx);
+    // 기둥-칸 이격 치수(0.05m 등)는 확인용 — 화면에는 안 그림 (도면 sheet에서만 필요하면 그쪽에서)
+    if (globalThis.__showClearance) drawClearance(ctx);
     drawRoute(ctx);
-  };
-
-  // 모드 없이 바로 조작: 왼쪽 끌기 = 잡은 것(출입구·램프·코어)을 옮기고, 빈 곳이면 화면 이동.
-  // 휠 버튼·우클릭 끌기도 화면 이동. 입구·출구 추가 버튼이 켜져 있을 때만 외곽 클릭으로 추가한다.
-  const panStart = (event) => {
-    drag = { mode: "pan", x: event.clientX, y: event.clientY, cx: camera.x, cy: camera.y };
-    canvas.setPointerCapture(event.pointerId);
-    canvas.style.cursor = "grabbing";
-  };
-  const hitAt = (world) => {
-    const opening = hitGate(world, visibleOpenings());
-    if (opening) return { type: "opening", opening };
-    const ramp = hitRamp(world);
-    if (ramp) return { type: "ramp", ramp };
-    const coreHit = state.cores.findIndex((core) => hit(world, core));
-    if (coreHit >= 0) return { type: "core", index: coreHit };
-    return null;
   };
 
   canvas.addEventListener("pointerdown", (event) => {
     if (!state.plate) return;
+    if (!Number.isFinite(camera.scale) || camera.scale <= 0) {
+      fittedKey = "";
+      fit(canvas.getBoundingClientRect());
+    }
     const world = screenToWorld(canvas, event.clientX, event.clientY);
-    if (event.button === 1 || event.button === 2) { event.preventDefault(); panStart(event); return; }
+    if (!world) return;
+    const prevItemSel = itemSel;
+    itemSel = null;   // 다른 곳을 누르면 회전 버튼 숨김(아래에서 다시 고르면 유지)
+    if ((document.body.dataset.wizard === "7" || document.body.dataset.wizard === "8") && event.shiftKey && event.button === 0) {
+      const r = toggleStallAt(world);
+      if (r) { planToast(r === "removed" ? "이 칸을 뺐어요. (Shift+클릭으로 되살리기)" : "칸을 되살렸어요."); return; }
+    }
+    if (event.button === 1 || event.button === 2 || state.tool === "pan") {
+      drag = { mode: "pan", x: event.clientX, y: event.clientY, cx: camera.x, cy: camera.y };
+      canvas.setPointerCapture(event.pointerId);
+      return;
+    }
 
-    const adding = state.tool === "entrance" || state.tool === "exit";
-    const target = hitAt(world);
-    if (target?.type === "opening") {
-      selectItem({ type: "opening", id: target.opening.id });
-      drag = { mode: "opening", id: target.opening.id };
+    // 추천·결과 단계: 램프·코어·출입구는 못 끔(바꾸려면 「이전」으로 램프·코어 단계에서). 화면 이동만.
+    if (document.body.dataset.wizard === "7" || document.body.dataset.wizard === "8") {
+      const grabbed = hitGate(world, state.openings) || hitRampDetail(world) || state.cores.some((core) => hit(world, core));
+      if (grabbed) planToast("추천·결과에서는 램프·코어를 옮길 수 없어요. 바꾸려면 「이전」으로 램프·코어 단계에 돌아가세요.");
+      drag = { mode: "pan", x: event.clientX, y: event.clientY, cx: camera.x, cy: camera.y };
       canvas.setPointerCapture(event.pointerId);
       return;
     }
-    if (target?.type === "ramp" && !adding) {
-      selectItem({ type: "ramp", id: target.ramp.id });
-      // 벽~램프 시작 거리(start)와 잡은 점까지의 깊이(grab)를 기억 → 끌면 벽에서 떨어뜨려 놓을 수 있다
-      const fp = rampFootprint(target.ramp, state.plate);
-      const start = wallDist(target.ramp.edge, fp, state.plate);
-      const base = rampFootprint({ ...target.ramp, offset: undefined, inset: undefined }, state.plate);
-      drag = { mode: "ramp", id: target.ramp.id, edge: target.ramp.edge, grab: pointDist(target.ramp.edge, world, state.plate) - start, base: wallDist(target.ramp.edge, base, state.plate) };
+    // 코어 단계: Shift+클릭 = 격자 교점 기둥 빼기/되살리기(실제 도면처럼 기둥이 없는 교점)
+    if (document.body.dataset.wizard === "6" && event.shiftKey && event.button === 0) {
+      try {
+        const { gx, gy } = coreGridLines(state.plate);
+        let bx = null; let by = null; let bd = 1.0;
+        gx.forEach((x) => gy.forEach((y) => { const d = Math.hypot(world.x - x, world.y - y); if (d < bd) { bd = d; bx = x; by = y; } }));
+        if (bx != null) {
+          const key = `${Math.round(bx * 100) / 100},${Math.round(by * 100) / 100}`;
+          const list = (state.removedCols || []).slice();
+          const i = list.indexOf(key);
+          if (i >= 0) list.splice(i, 1); else list.push(key);
+          state.removedCols = list;
+          state.plate = { ...state.plate, removedCols: list };
+          planToast(i >= 0 ? "기둥을 되살렸어요." : "이 교점 기둥을 뺐어요. (Shift+클릭으로 되살리기)");
+          emit();
+          return;
+        }
+      } catch (e) { /* 격자 없음 */ }
+    }
+    // (2026-12-01) 코어 단계: 고른 코어의 변을 끌어 가로·세로 크기 바꾸기(기둥 줄에 맞춰)
+    if (document.body.dataset.wizard === "6" && (state.corePlaced || state.coreSet) && state.siteType !== "complex") {
+      const side = coreEdgeAt(world);
+      if (side) {
+        const ci = side.index;
+        selectCore(ci);
+        selectItem({ type: "core", index: ci });
+        const c = state.cores[ci];
+        drag = { mode: "coreResize", index: ci, side: side.side, rect: { x: c.x, y: c.y, w: c.w, d: c.d }, orig: { x: c.x, y: c.y, w: c.w, d: c.d } };
+        canvas.setPointerCapture(event.pointerId);
+        return;
+      }
+    }
+    // 코어 단계: 코어(안쪽 문·승강기·계단 포함)를 램프·출입구보다 먼저 잡는다. 램프는 램프 단계에서만 옮김.
+    const coreStep = document.body.dataset.wizard === "6";
+    const coreFirst = coreStep && state.tool === "core" && state.cores.some((core) => hit(world, core)
+      || (core.interior && core.interior.door && Math.abs(world.x - (core.interior.door.x + core.interior.door.w / 2)) < 1 && Math.abs(world.y - (core.interior.door.y + core.interior.door.d / 2)) < 1));
+    const opening = coreFirst ? null : hitGate(world, state.openings);
+    if (opening && (state.tool === "entrance" || state.tool === "exit" || state.tool === "core")) {
+      selectItem({ type: "opening", id: opening.id });
+      drag = { mode: "opening", id: opening.id };
       canvas.setPointerCapture(event.pointerId);
       return;
     }
-    if (target?.type === "core" && !adding) {
-      selectCore(target.index);
-      selectItem({ type: "core", index: target.index });
-      const core = state.cores[target.index];
+
+    // 다각형 편집 — 크기 단계(3)에서만. 램프 단계 클릭이 외곽 꼭짓점으로 찍히던 문제
+    if (plateEditStep() && (state.tool === "platePoly" || state.plateShapeMode === "draw")) {
+      const poly = (state.parkPolygon || []).slice();
+      const hitV = poly.findIndex((p) => Math.hypot(p.x - world.x, p.y - world.y) < 0.6);
+      if (event.button === 2 && hitV >= 0) {
+        if (poly.length > 3) {
+          poly.splice(hitV, 1);
+          setParkPolygon(poly);
+        }
+        return;
+      }
+      if (hitV >= 0) {
+        selectItem({ type: "plateVertex", index: hitV });
+        drag = { mode: "plateVertex", index: hitV };
+        canvas.setPointerCapture(event.pointerId);
+        return;
+      }
+      // 변 길이 라벨(중점) 클릭 → 숫자 수정
+      for (let i = 0; i < poly.length; i += 1) {
+        const a = poly[i];
+        const b = poly[(i + 1) % poly.length];
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2;
+        if (Math.hypot(world.x - mx, world.y - my) < 0.75) {
+          const curL = Math.hypot(b.x - a.x, b.y - a.y);
+          const raw = window.prompt(`변 ${i + 1} 길이 (m)`, curL.toFixed(1));
+          const nextL = Number(raw);
+          if (Number.isFinite(nextL) && nextL >= 6) {
+            const ux = (b.x - a.x) / (curL || 1);
+            const uy = (b.y - a.y) / (curL || 1);
+            const j = (i + 1) % poly.length;
+            poly[j] = { x: a.x + ux * nextL, y: a.y + uy * nextL };
+            setParkPolygon(poly);
+          }
+          return;
+        }
+      }
+      // 변 중간 → 점 추가
+      let insertAt = -1;
+      for (let i = 0; i < poly.length; i += 1) {
+        const a = poly[i];
+        const b = poly[(i + 1) % poly.length];
+        const t = nearestOnSeg(world, a, b);
+        if (t.dist < 0.45 && t.u > 0.15 && t.u < 0.85) { insertAt = i + 1; break; }
+      }
+      if (insertAt >= 0) {
+        const pt = snapPoint(world, 0.5, event.shiftKey && poly[insertAt - 1] ? poly[insertAt - 1] : null);
+        poly.splice(insertAt, 0, pt);
+        setParkPolygon(poly);
+        selectItem({ type: "plateVertex", index: insertAt });
+        return;
+      }
+      // 새 점 추가(미닫힘 편집)
+      if (event.detail >= 2 && poly.length >= 3) {
+        setParkPolygon(poly);
+        return;
+      }
+      const pt = snapPoint(world, 0.5, event.shiftKey && poly.length ? poly[poly.length - 1] : null);
+      if (poly.length >= 3 && Math.hypot(pt.x - poly[0].x, pt.y - poly[0].y) < 0.6) {
+        setParkPolygon(poly);
+        return;
+      }
+      poly.push(pt);
+      state.parkPolygon = poly;
+      state.platePolyError = "";
+      selectItem({ type: "plateVertex", index: poly.length - 1 });
+      emit();
+      return;
+    }
+
+    // (2026-12-01) 램프 단계: 출입구 선(벽 위 / 외부형은 이격선 위 시작점)을 잡아도 출입 램프를 끌어 옮김
+    if (document.body.dataset.wizard === "5" && state.rampStartSet && state.ramps.length && event.button === 0) {
+      const r = state.ramps[0];
+      const ext = (state.rampPlacement || "internal") === "external";
+      const halfW = Math.max(3, (Number(r.width) || 6) / 2 + 0.5);
+      let onGate = false;
+      if (ext && Number.isFinite(r.x) && Number.isFinite(r.y)) {
+        const h = ((Number(r.heading) || 0) * Math.PI) / 180;
+        const ux = Math.cos(h); const uy = Math.sin(h);
+        const dx = world.x - r.x; const dy = world.y - r.y;
+        const along = Math.abs(dx * -uy + dy * ux); const cross = dx * ux + dy * uy;
+        onGate = along <= halfW && cross >= -2 && cross <= 2;
+      } else {
+        const g = hitGate(world, (state.openings || []).filter((o) => o.kind === "in" || state.entranceMode === "integrated"));
+        onGate = Boolean(g);
+        if (!onGate) {
+          const e = r.edge ?? r.legacy?.edge; const t = r.t ?? r.legacy?.t;
+          if (e && Number.isFinite(t)) {
+            const P = state.plate;
+            const along = e === "n" || e === "s" ? world.x : world.y;
+            const cross = e === "s" ? world.y : e === "n" ? P.depth - world.y : e === "w" ? world.x : P.width - world.x;
+            onGate = Math.abs(along - t) <= halfW && cross >= -2.5 && cross <= 1.5;
+          }
+        }
+      }
+      if (onGate) {
+        selectItem({ type: "ramp", id: r.id });
+        drag = { mode: "ramp", id: r.id, edge: r.edge ?? r.legacy?.edge, internal: !ext, sx: event.clientX, sy: event.clientY, click: world };
+        canvas.setPointerCapture(event.pointerId);
+        return;
+      }
+    }
+    const rampHit = coreStep ? null : hitRampDetail(world);
+    if (rampHit && state.tool !== "entrance" && state.tool !== "exit") {
+      if (rampHit.lower) {
+        selectItem({ type: "lowerRamp", id: rampHit.groundId });
+        drag = { mode: "lowerRamp", groundId: rampHit.groundId, edge: rampHit.ramp.edge };
+        canvas.setPointerCapture(event.pointerId);
+        return;
+      }
+      selectItem({ type: "ramp", id: rampHit.id, module: rampHit.module });
+      const r = rampHit.ramp;
+      // 외부·모듈·외곽 진입은 이격 띠까지 자유 이동
+      // 내부형 출입 램프는 벽을 따라서만(평면 밖으로 못 나감)
+      const internalEntry = (state.rampPlacement || "internal") !== "external" && !["outer9090", "outer180", "spiral"].includes(state.rampForm);
+      const free = !internalEntry && Boolean(
+        r?.modules?.length
+        || r?.form === "spiral"
+        || r?.form === "outer9090"
+        || r?.form === "outer180"
+        || state.rampForm === "spiral"
+        || state.rampForm === "outer9090"
+        || state.rampForm === "outer180"
+        || (r?.placement || state.rampPlacement) === "external",
+      );
+      // 외부 회전형(U자·180°·나선, 모듈 없는 옛 형태)은 x·y가 없어 자유 끌기가 NaN이 됨 → 변을 따라 끌기
+      const legacyOuter = !(r?.modules?.length) && ["outer9090", "outer180", "spiral"].includes(r?.form || state.rampForm);
+      // (2026-11-29) 외부 출입 램프는 대지 이격선을 따라 끌기(모듈을 직접 고친 사슬 램프만 자유 끌기)
+      // (외부 직선이 이격보다 길어 건물 안으로 들어오면 엔진이 mixed(내부 취급)로 바꿔 둠 — 그래도 외부 램프로 끌기)
+      const extAlong = ((r?.placement || state.rampPlacement) === "external" || (r?.mixed && state.rampPlacement === "external"))
+        && !(r?.modules?.length && usesModuleLayout(r, state.plate, null));
+      if (free && !legacyOuter && !extAlong) {
+        const ax = Number.isFinite(r.x) ? r.x : (rampFootprint(r, state.plate)?.x || 0);
+        const ay = Number.isFinite(r.y) ? r.y : (rampFootprint(r, state.plate)?.y || 0);
+        drag = { mode: "rampFree", id: rampHit.id, ox: world.x - ax, oy: world.y - ay };
+      } else {
+        drag = { mode: "ramp", id: rampHit.id, edge: r.edge ?? r.legacy?.edge, internal: internalEntry && !legacyOuter && !extAlong, sx: event.clientX, sy: event.clientY, click: world };
+      }
+      canvas.setPointerCapture(event.pointerId);
+      return;
+    }
+
+    const coreHit = (document.body.dataset.wizard === "5" || (document.body.dataset.wizard === "6" && !state.corePlaced && state.siteType !== "complex")) ? -1 : state.cores.findIndex((core) => hit(world, core));
+    // 선택된 코어 안의 문·승강기·계단을 끌어 옮기기
+    if (state.tool === "core" && document.body.dataset.wizard !== "5" && state.selection?.type === "core") {
+      const ci = state.coreIndex;
+      const core = state.cores[ci];
+      const it = core && coreInteriorOf(core, state.aisles, state.plate?.blockRects);
+      if (it && prevItemSel && prevItemSel.index === ci) {
+        const items0 = (it.elevators || []).concat(stairsOf(it));
+        const sel = items0.find((r) => r.label === prevItemSel.label);
+        if (sel) {
+          const h = rotHandleOf(sel);
+          if (Math.hypot(world.x - h.x, world.y - h.y) <= h.r + 0.15) {
+            itemSel = prevItemSel;
+            rotateCoreItem(ci, sel.label);
+            return;
+          }
+        }
+      }
+      if (it) {
+        const near = (r, pad) => world.x >= r.x - pad && world.x <= r.x + r.w + pad && world.y >= r.y - pad && world.y <= r.y + r.d + pad;
+        if (it.door && near(it.door, 0.6)) {
+          drag = { mode: "coreDoor", index: ci };
+          canvas.setPointerCapture(event.pointerId);
+          return;
+        }
+        const items = (it.elevators || []).concat(stairsOf(it));
+        const item = items.find((r) => near(r, 0));
+        // 승강기·계단은 «한 번 눌러 고른 뒤» 끌어야 따로 움직임. 안 고른 상태로 끌면 코어 전체가 움직임(코어 잡기 쉽게)
+        if (item && !(prevItemSel && prevItemSel.index === ci && prevItemSel.label === item.label)) {
+          const core0 = state.cores[ci];
+          drag = { mode: "core", dx: world.x - core0.x, dy: world.y - core0.y, itemClick: { index: ci, label: item.label }, sx: event.clientX, sy: event.clientY };
+          canvas.setPointerCapture(event.pointerId);
+          return;
+        }
+        if (item) {
+          itemSel = prevItemSel;
+          drag = { mode: "coreItem", index: ci, label: item.label, ox: world.x - item.x, oy: world.y - item.y, w: item.w, d: item.d, sx: event.clientX, sy: event.clientY, moved: false };
+          canvas.setPointerCapture(event.pointerId);
+          return;
+        }
+      }
+    }
+    if (state.tool === "core" && coreHit >= 0) {
+      selectCore(coreHit);
+      selectItem({ type: "core", index: coreHit });
+      const core = state.cores[coreHit];
       drag = { mode: "core", dx: world.x - core.x, dy: world.y - core.y };
       canvas.setPointerCapture(event.pointerId);
       return;
     }
-    if (adding) {
-      const edge = pickEdge(world, state.plate);
-      if (edge) { placeOpening(state.tool === "entrance" ? "in" : "out", edge.edge, edge.t); return; }
+
+    const edge = pickEdge(world, state.plate);
+    if (edge && state.tool === "entrance") {
+      placeOpening("in", edge.edge, edge.t);
+      return;
     }
-    panStart(event);
+    if (edge && state.tool === "exit") {
+      placeOpening("out", edge.edge, edge.t);
+      return;
+    }
+    if (edge && state.tool === "ramp") {
+      placeRamp(edge.edge, edge.t);
+      return;
+    }
+    // 빈 곳 왼쪽 드래그 → 화면 이동 (안내문과 동일). 램프 단계에서 그냥 클릭하면 → 출입 램프 위치 찍기
+    drag = { mode: "pan", x: event.clientX, y: event.clientY, cx: camera.x, cy: camera.y, click: world, button: event.button };
+    canvas.setPointerCapture(event.pointerId);
   });
 
+  canvas.addEventListener("pointerleave", () => { if (hoverScreen) { hoverScreen = null; draw(); } });
   canvas.addEventListener("pointermove", (event) => {
     const world = state.plate ? screenToWorld(canvas, event.clientX, event.clientY) : null;
+    // (2026-12-01) 램프 단계: 마우스 위치 십자선
+    if (typeof document !== "undefined" && document.body.dataset.wizard === "5" && world) {
+      const r0 = canvas.getBoundingClientRect();
+      hoverScreen = { x: event.clientX - r0.left, y: event.clientY - r0.top, world };
+      if (!drag && !hoverRaf) hoverRaf = requestAnimationFrame(() => { hoverRaf = 0; draw(); });
+    } else if (hoverScreen) hoverScreen = null;
     const readout = document.getElementById("readout");
-    if (world) readout.textContent = `X ${world.x.toFixed(1)}  Y ${world.y.toFixed(1)} m`;
-    if (!drag && world) {
-      const adding = state.tool === "entrance" || state.tool === "exit";
-      const target = hitAt(world);
-      canvas.style.cursor = target ? "move" : adding && pickEdge(world, state.plate) ? "copy" : "grab";
+    if (world && Number.isFinite(world.x) && Number.isFinite(world.y)) {
+      readout.textContent = `X ${world.x.toFixed(1)}  Y ${world.y.toFixed(1)} m`;
+    } else if (readout) {
+      readout.textContent = "";
     }
+    if (typeof document !== "undefined" && document.body.dataset.wizard === "6" && !drag && world) {
+      const side = (state.corePlaced || state.coreSet) ? coreEdgeAt(world) : null;
+      canvas.style.cursor = side ? (side.side.length === 2 ? (side.side === "ne" || side.side === "sw" ? "nesw-resize" : "nwse-resize") : side.side === "w" || side.side === "e" ? "ew-resize" : "ns-resize") : "";
+    } else if (canvas.style.cursor && !(drag && drag.mode === "coreResize")) canvas.style.cursor = "";
     if (!drag || !world) return;
+    if (drag.mode === "coreResize") {
+      const { gx, gy } = coreGridLines(state.plate);
+      const o = drag.orig; const MIN = 3.5;
+      const nearest = (lines, v, ok) => lines.filter(ok).reduce((b, l) => (b == null || Math.abs(l - v) < Math.abs(b - v) ? l : b), null);
+      const r = { ...o };
+      if (drag.side.includes("w")) { const v = nearest(gx, world.x, (l) => l <= o.x + o.w - MIN); if (v != null) { r.x = v; r.w = o.x + o.w - v; } }
+      if (drag.side.includes("e")) { const v = nearest(gx, world.x, (l) => l >= o.x + MIN); if (v != null) r.w = v - o.x; }
+      if (drag.side.includes("s")) { const v = nearest(gy, world.y, (l) => l <= o.y + o.d - MIN); if (v != null) { r.y = v; r.d = o.y + o.d - v; } }
+      if (drag.side.includes("n")) { const v = nearest(gy, world.y, (l) => l >= o.y + MIN); if (v != null) r.d = v - o.y; }
+      drag.rect = r;
+      draw();
+      return;
+    }
     if (drag.mode === "pan") {
-      camera.x = drag.cx - (event.clientX - drag.x) / camera.scale;
-      camera.y = drag.cy + (event.clientY - drag.y) / camera.scale;
+      const s = Number.isFinite(camera.scale) && camera.scale > 0 ? camera.scale : 12;
+      camera.x = drag.cx - (event.clientX - drag.x) / s;
+      camera.y = drag.cy + (event.clientY - drag.y) / s;
       draw();
       return;
     }
     if (drag.mode === "core") {
+      if (drag.itemClick && !drag.moved) {
+        if (Math.hypot(event.clientX - drag.sx, event.clientY - drag.sy) < 4) return;
+        drag.moved = true;
+      }
       updateCore({ x: world.x - drag.dx, y: world.y - drag.dy });
+      return;
+    }
+    if (drag.mode === "coreDoor" || drag.mode === "coreItem") {
+      const core = state.cores[drag.index];
+      if (!core) return;
+      const ed = { door: core.interiorEdit?.door ? { ...core.interiorEdit.door } : null, items: { ...(core.interiorEdit?.items || {}) } };
+      if (drag.mode === "coreDoor") {
+        // 가장 가까운 벽 + 그 벽 위 위치
+        const dl = world.x - core.x; const dr = core.x + core.w - world.x;
+        const db = world.y - core.y; const dt = core.y + core.d - world.y;
+        const m = Math.min(Math.abs(dl), Math.abs(dr), Math.abs(db), Math.abs(dt));
+        const side = m === Math.abs(db) ? "s" : m === Math.abs(dt) ? "n" : m === Math.abs(dl) ? "w" : "e";
+        const u = side === "s" || side === "n" ? (world.x - core.x) / core.w : (world.y - core.y) / core.d;
+        if (ed.door?.side && ed.door.side !== side) ed.items = {};   // 문 면이 바뀌면 안쪽 배치는 새 면 기준 기본값으로
+        if (!ed.door && side !== (core.doorSide || side)) ed.items = {};
+        ed.door = { side, u: Math.max(0, Math.min(1, u)) };
+      } else {
+        if (!drag.moved && Math.hypot(event.clientX - drag.sx, event.clientY - drag.sy) < 4) return;
+        drag.moved = true;
+        const rx = world.x - drag.ox - core.x;
+        const ry = world.y - drag.oy - core.y;
+        // 다른 승강기·계단과 겹치면 안 옮김
+        const trial = { ...core, interiorEdit: { ...ed, items: { ...ed.items, [drag.label]: { ...(ed.items[drag.label] || {}), rx, ry } } } };
+        const it = coreInteriorOf(trial, state.aisles, state.plate?.blockRects);
+        const all = (it?.elevators || []).concat(stairsOf(it));
+        const me = all.find((r) => r.label === drag.label);
+        const clash = me && all.some((r) => r !== me && Math.min(me.x + me.w, r.x + r.w) - Math.max(me.x, r.x) > 0.02 && Math.min(me.y + me.d, r.y + r.d) - Math.max(me.y, r.y) > 0.02);
+        if (clash) return;
+        ed.items[drag.label] = { ...(ed.items[drag.label] || {}), rx: me ? me.x - core.x : rx, ry: me ? me.y - core.y : ry };
+      }
+      state.coreIndex = drag.index;
+      updateCore({ interiorEdit: ed });
       return;
     }
     const edge = pickEdge(world, state.plate);
@@ -305,34 +902,229 @@ export function mountPlan(canvas) {
       if (!current) return;
       moveOpening(drag.id, edge ? edge.edge : current.edge, edge ? edge.t : projectAlong(current.edge, world));
     }
+    if (drag.mode === "plateVertex") {
+      const poly = (state.parkPolygon || []).slice();
+      if (!poly[drag.index]) return;
+      const prev = poly[(drag.index - 1 + poly.length) % poly.length];
+      poly[drag.index] = snapPoint(world, 0.5, event.shiftKey ? prev : null);
+      state.parkPolygon = poly;
+      emit();
+      return;
+    }
+    if (drag.mode === "rampFree") {
+      moveRampFree(drag.id, world.x - drag.ox, world.y - drag.oy, { live: true });
+      return;
+    }
     if (drag.mode === "ramp") {
       const current = state.ramps.find((item) => item.id === drag.id);
       if (!current) return;
-      // 가장 가까운 벽을 기준으로: 그 벽을 따라 t, 벽에서 떨어진 거리 offset(기본 자리보다 1m 넘게 안쪽일 때만)
-      const near = nearestWall(world, state.plate);
-      const depth = pointDist(near, world, state.plate) - drag.grab;
-      const offset = depth > drag.base + 1 ? Math.round(depth * 10) / 10 : null;
-      moveRamp(drag.id, near, projectAlong(near, world), offset);
+      if (drag.internal) {
+        // 평면 안으로 가둔 뒤 가장 가까운 벽·자리로
+        const P = state.plate;
+        const e = nearestWall({ x: Math.max(0, Math.min(P.width, world.x)), y: Math.max(0, Math.min(P.depth, world.y)) }, P);
+        // (2026-12-01) 끄는 동안은 미리보기(윤곽)만 — 손을 떼면 그 자리로 옮기고 배치를 다시 계산
+        if (Math.hypot(event.clientX - drag.sx, event.clientY - drag.sy) >= 4) { drag.preview = { edge: e.edge, t: Math.round(e.t * 2) / 2 }; draw(); }
+      } else {
+        // (2026-11-29) 외부 램프: 지상 시작점이 대지 이격선(점선) 위를 따라 미끄러지듯 — 모서리를 넘기면 다른 변으로.
+        // 각 변마다 벽 길이 안으로 당긴 자리 중 포인터에서 이격선 위 점이 가장 가까운 변을 고른다.
+        const P = state.plate;
+        const m = P.siteMargin == null ? 20 : Number(P.siteMargin);
+        const half = Math.max(1.5, (Number(current.width) || 6) / 2) + 0.3;
+        let best = null;
+        ["s", "n", "w", "e"].forEach((ed) => {
+          const along = ed === "n" || ed === "s" ? P.width : P.depth;
+          const raw = ed === "n" || ed === "s" ? world.x : world.y;
+          const t = Math.max(half, Math.min(along - half, raw));
+          const pt = ed === "s" ? { x: t, y: -m } : ed === "n" ? { x: t, y: P.depth + m } : ed === "w" ? { x: -m, y: t } : { x: P.width + m, y: t };
+          const d = Math.hypot(world.x - pt.x, world.y - pt.y);
+          if (!best || d < best.d) best = { edge: ed, t: Math.round(t * 10) / 10, d };
+        });
+        if (best && Math.hypot(event.clientX - drag.sx, event.clientY - drag.sy) >= 4) { drag.preview = { edge: best.edge, t: Math.round(best.t * 2) / 2, ext: true }; draw(); }
+      }
+    }
+    if (drag.mode === "lowerRamp") {
+      const hit = pickEdge(world, state.plate) || { edge: drag.edge, t: projectAlong(drag.edge, world) };
+      moveLowerRamp(drag.groundId, hit.edge || drag.edge, hit.t, { live: true });
     }
   });
 
-  canvas.addEventListener("pointerup", () => {
-    const moved = drag && (drag.mode === "core" || drag.mode === "ramp");
-    if (drag?.mode === "pan") canvas.style.cursor = "grab";
+  canvas.addEventListener("pointerup", (event) => {
+    if (drag?.mode === "core" && drag.itemClick && Math.hypot(event.clientX - drag.sx, event.clientY - drag.sy) < 4) {
+      itemSel = drag.itemClick;   // 그냥 클릭 → 그 승강기·계단 선택(↻ 회전 버튼)
+      drag = null;
+      draw();
+      return;
+    }
+    if (drag?.mode === "coreItem") {
+      itemSel = { index: drag.index, label: drag.label };   // 클릭(또는 끈 뒤)한 승강기·계단 옆에 회전 버튼
+      drag = null;
+      draw();
+      return;
+    }
+    // 램프 단계 + 내부형: 빈 곳을 '클릭'(끌지 않음) → 가장 가까운 벽에서 출입 램프 시작
+    if (drag?.mode === "pan" && drag.click && drag.button === 0 && event
+      && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4 && internalEntryEditable()) {
+      const p = drag.click;
+      const P = state.plate;
+      const ext = (state.rampPlacement || "internal") === "external";
+      // 내부: 평면 안 클릭 / 외부: 평면 밖(이격 띠)도 클릭 가능
+      const tol = 3;   // 벽 바로 밖(3m)을 눌러도 그 벽으로
+      const inside = p.x >= -tol && p.y >= -tol && p.x <= P.width + tol && p.y <= P.depth + tol;
+      if (inside || ext) {
+        const e = nearestWall({ x: Math.max(0, Math.min(P.width, p.x)), y: Math.max(0, Math.min(P.depth, p.y)) }, P);
+        if (ext && !marginEntered(e.edge)) { planToast(`먼저 오른쪽 «대지와의 이격 거리»에 ${EDGE_KO[e.edge]}쪽 값을 넣어 주세요. 출입구는 그 이격선 위에 놓여요.`); drag = null; return; }
+        const prevSet = state.rampStartSet; const prevEdge = state.roadEdge;
+        state.rampStartSet = true;
+        state.roadEdge = e.edge;   // 출입 램프가 붙은 변 = 차가 들어오는 쪽
+        if (!tryMoveRamp(state.ramps[0].id, e.edge, e.t)) { state.rampStartSet = prevSet; state.roadEdge = prevEdge; emit(); }
+      }
+    }
+    // 램프 단계: 램프 위를 그냥 클릭(안 끌고)해도 그 자리에서 가장 가까운 벽으로 시작점 찍기
+    if (drag?.mode === "ramp" && (drag.internal || !state.rampStartSet) && drag.click && event && Math.hypot(event.clientX - drag.sx, event.clientY - drag.sy) < 4
+      && internalEntryEditable() && !state.rampStartSet) {
+      const P = state.plate;
+      const p = drag.click;
+      const e = nearestWall({ x: Math.max(0, Math.min(P.width, p.x)), y: Math.max(0, Math.min(P.depth, p.y)) }, P);
+      if (state.rampPlacement === "external" && !marginEntered(e.edge)) { planToast(`먼저 오른쪽 «대지와의 이격 거리»에 ${EDGE_KO[e.edge]}쪽 값을 넣어 주세요. 출입구는 그 이격선 위에 놓여요.`); drag = null; return; }
+      const prevEdge = state.roadEdge;
+      state.rampStartSet = true;
+      state.roadEdge = e.edge;
+      if (!tryMoveRamp(drag.id, e.edge, e.t)) { state.rampStartSet = false; state.roadEdge = prevEdge; emit(); }
+    }
+    if (drag?.mode === "coreResize") {
+      const r = drag.rect; const o = drag.orig;
+      const changed = ["x", "y", "w", "d"].some((k) => Math.abs(r[k] - o[k]) > 0.01);
+      const idx = drag.index;
+      drag = null;
+      canvas.style.cursor = "";
+      if (changed) {
+        const keep = rampKeepOut(state.ramps, state.plate);
+        const hitsRamp = keep.some((b) => Math.min(r.x + r.w, b.x + b.w) - Math.max(r.x, b.x) > 0.05 && Math.min(r.y + r.d, b.y + b.d) - Math.max(r.y, b.y) > 0.05);
+        const hitsCore = state.cores.some((c, j) => j !== idx && Math.min(r.x + r.w, c.x + c.w) - Math.max(r.x, c.x) > 0.05 && Math.min(r.y + r.d, c.y + c.d) - Math.max(r.y, c.y) > 0.05);
+        if (hitsRamp || hitsCore) { planToast(hitsRamp ? "램프·진입 구역과 겹쳐서 그 크기로는 못 바꿔요." : "다른 코어와 겹쳐서 그 크기로는 못 바꿔요."); draw(); return; }
+        state.coreIndex = idx;
+        updateCore({ x: r.x, y: r.y, w: r.w, d: r.d, nx: undefined, ny: undefined });
+      } else draw();
+      return;
+    }
+    // (2026-12-01) 끌어서 옮기기: 손을 뗀 자리로 한 번만 옮김
+    if (drag?.mode === "ramp" && drag.preview) {
+      const pv = drag.preview;
+      const cur = state.ramps.find((item) => item.id === drag.id);
+      const ce = cur ? (cur.edge ?? cur.legacy?.edge) : null; const ct = cur ? (cur.t ?? cur.legacy?.t) : null;
+      if (cur && (pv.edge !== ce || Math.abs(pv.t - ct) >= 0.25)) {
+        if (pv.ext && !marginEntered(pv.edge)) planToast(`먼저 오른쪽 «대지와의 이격 거리»에 ${EDGE_KO[pv.edge]}쪽 값을 넣어 주세요.`);
+        else {
+          const prevSet = state.rampStartSet; const prevEdge = state.roadEdge;
+          state.rampStartSet = true; state.roadEdge = pv.edge;
+          if (!tryMoveRamp(drag.id, pv.edge, pv.t)) { state.rampStartSet = prevSet; state.roadEdge = prevEdge; emit(); }
+        }
+      }
+      drag = null;
+      draw();
+      return;
+    }
+    if (drag?.mode === "rampFree") {
+      const cur = state.ramps.find((item) => item.id === drag.id);
+      if (cur) state.rampStartSet = true;
+      const extAuto = state.rampPlacement === "external" && cur?.autoForm;
+      if (cur && internalEntryEditable() && cur.id === state.ramps[0]?.id && (extAuto || ((state.rampPlacement || "internal") !== "external" && !(cur.modules?.length > 1 && !cur.legacy)))) {
+        // 내부 출입 램프를 끌어 놓으면: 시작점에 가까운 벽·자리로 다시 짜서 직선/90°를 새로 고름
+        const e = nearestWall({ x: cur.x, y: cur.y }, state.plate);
+        tryMoveRamp(cur.id, e.edge, e.t);
+      } else if (cur) moveRampFree(drag.id, cur.x, cur.y, { live: false });
+    }
+    if (drag?.mode === "lowerRamp" && drag.groundId != null) {
+      const ov = state.lowerRampOverrides?.[drag.groundId];
+      if (ov) moveLowerRamp(drag.groundId, ov.edge || drag.edge, ov.t, { live: false });
+    }
+    if (drag?.mode === "plateVertex" && state.parkPolygon?.length >= 3) {
+      setParkPolygon(state.parkPolygon);
+    }
     drag = null;
-    if (moved) settleAfterDrag();
+  });
+
+  function nearestOnSeg(p, a, b) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const L2 = dx * dx + dy * dy || 1;
+    const u = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2));
+    const x = a.x + u * dx;
+    const y = a.y + u * dy;
+    return { u, dist: Math.hypot(p.x - x, p.y - y), x, y };
+  }
+
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "Delete" && event.key !== "Backspace") return;
+    if (state.selection?.type !== "plateVertex") return;
+    const poly = (state.parkPolygon || []).slice();
+    const idx = state.selection.index;
+    if (poly.length > 3 && idx >= 0 && idx < poly.length) {
+      event.preventDefault();
+      poly.splice(idx, 1);
+      setParkPolygon(poly);
+      selectItem(null);
+    }
   });
 
   canvas.addEventListener("wheel", (event) => {
     if (!state.plate) return;
     event.preventDefault();
+    if (!Number.isFinite(camera.scale) || camera.scale <= 0) {
+      fittedKey = "";
+      fit(canvas.getBoundingClientRect());
+    }
     const before = screenToWorld(canvas, event.clientX, event.clientY);
-    camera.scale = Math.max(4, Math.min(90, camera.scale * (event.deltaY > 0 ? 0.92 : 1.08)));
+    if (!before) return;
+    const next = Math.max(4, Math.min(90, camera.scale * (event.deltaY > 0 ? 0.92 : 1.08)));
+    if (!Number.isFinite(next)) return;
+    camera.scale = next;
     const after = screenToWorld(canvas, event.clientX, event.clientY);
+    if (!after) return;
     camera.x += before.x - after.x;
     camera.y += before.y - after.y;
     draw();
   }, { passive: false });
+
+  // 터치 핀치 확대·축소
+  let pinch = null;
+  canvas.addEventListener("touchstart", (event) => {
+    if (!state.plate || event.touches.length !== 2) return;
+    event.preventDefault();
+    const a = event.touches[0];
+    const b = event.touches[1];
+    pinch = {
+      dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+      scale: camera.scale,
+      midX: (a.clientX + b.clientX) / 2,
+      midY: (a.clientY + b.clientY) / 2,
+      cx: camera.x,
+      cy: camera.y,
+    };
+    drag = null;
+  }, { passive: false });
+  canvas.addEventListener("touchmove", (event) => {
+    if (!pinch || event.touches.length !== 2) return;
+    event.preventDefault();
+    const a = event.touches[0];
+    const b = event.touches[1];
+    const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (!(pinch.dist > 0) || !Number.isFinite(dist)) return;
+    const before = screenToWorld(canvas, pinch.midX, pinch.midY);
+    const next = Math.max(4, Math.min(90, pinch.scale * (dist / pinch.dist)));
+    if (!Number.isFinite(next)) return;
+    camera.scale = next;
+    const midX = (a.clientX + b.clientX) / 2;
+    const midY = (a.clientY + b.clientY) / 2;
+    const after = screenToWorld(canvas, midX, midY);
+    if (before && after) {
+      camera.x += before.x - after.x;
+      camera.y += before.y - after.y;
+    }
+    draw();
+  }, { passive: false });
+  canvas.addEventListener("touchend", () => { pinch = null; });
+  canvas.addEventListener("touchcancel", () => { pinch = null; });
 
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 
@@ -343,50 +1135,134 @@ export function mountPlan(canvas) {
 
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
+  // 스테이지(plan-view) 크기 변화도 잡아 램프 단계 확장 직후 맞춤이 빠지지 않게 한다.
+  const host = canvas.parentElement;
+  if (host) observer.observe(host);
   subscribe(draw);
+  // 코어 미리보기·깜빡임이 있을 때만 계속 다시 그림
+  let wasPulsing = false;
+  const pulseTick = () => {
+    const on = document.body.dataset.wizard === "6"
+      && (state.corePreview || (state.coreFlash && performance.now() < state.coreFlash.until));
+    if (on || wasPulsing) draw();
+    wasPulsing = Boolean(on);
+    requestAnimationFrame(pulseTick);
+  };
+  requestAnimationFrame(pulseTick);
   resize();
+}
+
+/** 다음 그리기에서 카메라 맞춤을 다시 계산한다(마법사 확장·탭 전환 후). */
+export function invalidatePlanFit() {
+  fittedKey = "";
+  requestDraw();
 }
 
 function viewBounds() {
   const plate = state.plate;
-  let minX = -1;
-  let minY = -1;
-  let maxX = plate.width + 1;
-  let maxY = plate.depth + 1;
-  state.ramps.forEach((ramp) => {
-    const box = rampFootprint(ramp, plate);
-    minX = Math.min(minX, box.x);
-    minY = Math.min(minY, box.y);
-    maxX = Math.max(maxX, box.x + box.w);
-    maxY = Math.max(maxY, box.y + box.d);
+  const m = siteMarginsOf({
+    ...plate,
+    siteMargin: plate.siteMargin != null ? plate.siteMargin : state.siteMargin,
+    siteMargins: plate.siteMargins || state.siteMargins,
   });
+  let minX = -Math.max(1, Number(m.w) || 1);
+  let minY = -Math.max(1, Number(m.s) || 1);
+  let maxX = Number(plate.width) + Math.max(1, Number(m.e) || 1);
+  let maxY = Number(plate.depth) + Math.max(1, Number(m.n) || 1);
+  (state.ramps || []).forEach((ramp) => {
+    const box = rampFootprint(ramp, plate);
+    if (!box) return;
+    const x = Number(box.x);
+    const y = Number(box.y);
+    const w = Number(box.w);
+    const d = Number(box.d);
+    if (![x, y, w, d].every(Number.isFinite) || w <= 0 || d <= 0) return;
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x + w);
+    maxY = Math.max(maxY, y + d);
+  });
+  const width = Math.max(8, maxX - minX);
+  const height = Math.max(8, maxY - minY);
   if (state.overlay.mode === "side") {
     return {
-      width: (maxX - minX) * 2,
-      height: maxY - minY,
+      width: width * 2,
+      height,
       x: (minX + maxX) / 2,
       y: (minY + maxY) / 2,
     };
   }
-  return { width: maxX - minX, height: maxY - minY, x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+  return { width, height, x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+}
+
+function drawPreviewShell(ctx, rect) {
+  const w = Math.max(18, Number(state.parkWidth) || 48);
+  const d = Math.max(18, Number(state.parkDepth) || 42);
+  const pad = 28;
+  const scale = Math.min((rect.width - pad * 2) / w, (rect.height - pad * 2) / d);
+  const ox = (rect.width - w * scale) / 2;
+  const oy = (rect.height - d * scale) / 2;
+  ctx.save();
+  ctx.translate(ox, oy + d * scale);
+  ctx.scale(scale, -scale);
+  ctx.fillStyle = "#ffffff";
+  ctx.strokeStyle = "#334155";
+  ctx.lineWidth = 1.5 / scale;
+  ctx.fillRect(0, 0, w, d);
+  ctx.strokeRect(0, 0, w, d);
+  // light bay hints
+  const spacing = Math.max(5, Number(state.columnSpacing) || 8.1);
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 1 / scale;
+  for (let x = spacing; x < w - 0.1; x += spacing) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, d);
+    ctx.stroke();
+  }
+  for (let y = spacing; y < d - 0.1; y += spacing) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+  }
+  // road edge accent
+  const edge = state.roadEdge || "s";
+  ctx.strokeStyle = "#0f766e";
+  ctx.lineWidth = 4 / scale;
+  ctx.beginPath();
+  if (edge === "s") { ctx.moveTo(0, 0); ctx.lineTo(w, 0); }
+  else if (edge === "n") { ctx.moveTo(0, d); ctx.lineTo(w, d); }
+  else if (edge === "w") { ctx.moveTo(0, 0); ctx.lineTo(0, d); }
+  else { ctx.moveTo(w, 0); ctx.lineTo(w, d); }
+  ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = "#64748b";
+  ctx.font = "12px Pretendard, Noto Sans KR, sans-serif";
+  ctx.fillText(`${w} × ${d} m`, 14, rect.height - 14);
 }
 
 function fit(rect) {
   const bounds = viewBounds();
   const width = state.overlay.mode === "side" ? rect.width / 2 : rect.width;
-  camera.scale = Math.min(width / (bounds.width + 8), rect.height / (bounds.height + 8));
-  camera.x = bounds.x;
-  camera.y = bounds.y;
+  const bw = Math.max(8, Number(bounds.width) || 8);
+  const bh = Math.max(8, Number(bounds.height) || 8);
+  let scale = Math.min(width / (bw + 8), rect.height / (bh + 8));
+  if (!Number.isFinite(scale) || scale <= 0) scale = 12;
+  camera.scale = Math.max(0.5, Math.min(90, scale));
+  camera.x = Number.isFinite(bounds.x) ? bounds.x : 0;
+  camera.y = Number.isFinite(bounds.y) ? bounds.y : 0;
 }
 
 function screenToWorld(canvas, clientX, clientY) {
   const rect = canvas.getBoundingClientRect();
+  const s = Number.isFinite(camera.scale) && camera.scale > 0 ? camera.scale : 12;
   const x = clientX - rect.left;
   const y = clientY - rect.top;
-  return {
-    x: (x - rect.width / 2) / camera.scale + camera.x,
-    y: (rect.height / 2 - y) / camera.scale + camera.y,
-  };
+  const wx = (x - rect.width / 2) / s + camera.x;
+  const wy = (rect.height / 2 - y) / s + camera.y;
+  if (!Number.isFinite(wx) || !Number.isFinite(wy)) return null;
+  return { x: wx, y: wy };
 }
 
 function hit(point, rect) {
@@ -414,82 +1290,200 @@ function hitGate(point, gates) {
   return best;
 }
 
+// 램프 단계(5) · 내부형 · 출입 램프를 보고 있을 때만 '클릭으로 위치 찍기'
+const EDGE_KO = { n: "북", s: "남", e: "동", w: "서" };
+function marginEntered(edge) {
+  const v = (state.siteMargins || {})[edge];
+  return v != null && v !== "" && Number.isFinite(Number(v)) && Number(v) > 0;
+}
+function internalEntryEditable() {
+  const w = typeof document !== "undefined" ? document.body.dataset.wizard : "";
+  return w === "5" && state.plate && state.ramps?.length && (state.rampView || "entry") !== "lower";
+}
+function nearestWall(p, P) {
+  const o = [
+    { edge: "s", d: p.y, t: p.x }, { edge: "n", d: P.depth - p.y, t: p.x },
+    { edge: "w", d: p.x, t: p.y }, { edge: "e", d: P.width - p.x, t: p.y },
+  ].sort((a, b) => a.d - b.d)[0];
+  return { edge: o.edge, t: Math.round(o.t * 10) / 10 };
+}
+
+// 램프(5)·코어(6) 단계에서만 보기 선택을 따름. 그 밖에는 둘 다.
+function floorRampBlocks(plate) {
+  const view = rampViewNow();
+  if (view !== "lower" || !plate) return [];
+  const lowerMode = state.lowerRampMode || (plate && plate.lowerRampMode) || "alternate";
+  if (lowerMode === "same" && !Object.keys(state.lowerRampOverrides || {}).length) return [];
+  const out = [];
+  rampsForLevel(state.ramps, plate, 1, lowerMode, state.lowerRampOverrides).forEach((r) => {
+    try {
+      const sh = rampShape(r, plate);
+      const pieces = (sh.pieces && sh.pieces.length) ? sh.pieces : [sh.footprint || rampFootprint(r, plate)];
+      pieces.forEach((p) => { if (p && p.w > 0 && p.d > 0) out.push(p); });
+    } catch (e) { /* 무시 */ }
+  });
+  return out;
+}
+
+function plateEditStep() {
+  return typeof document !== "undefined" && document.body.dataset.wizard === "3";
+}
+
+function rampViewNow() {
+  const w = typeof document !== "undefined" ? document.body.dataset.wizard : "";
+  // 램프 단계에서 시작점을 아직 안 찍었으면 램프를 안 그림
+  if (w === "5" && !state.rampStartSet) return "none";
+  // 램프·코어·추천·결과: 층별(B1 출입 / B2↓ 층간)로 한 층씩
+  return ["5", "6", "7", "8"].includes(w) ? (state.rampView || "entry") : "both";
+}
+
 function hitRamp(point) {
-  const body = state.ramps.find((ramp) => rampShape(ramp, state.plate).pieces.some((piece) => hit(point, piece)));
-  return body || hitGate(point, state.ramps);
+  const detail = hitRampDetail(point);
+  return detail ? detail.ramp : null;
 }
 
-function pointDist(edge, p, plate) {
-  return { w: p.x, e: plate.width - p.x, s: p.y, n: plate.depth - p.y }[edge];
+function hitRampDetail(point) {
+  if (!state.plate) return null;
+  // 층간 램프(초록 점선) 먼저 — 출입과 독립 선택
+  const view = rampViewNow();
+  const lowerMode = state.lowerRampMode || "alternate";
+  const lowers = view === "entry" || view === "none" ? [] : rampsForLevel(state.ramps, state.plate, 1, lowerMode, state.lowerRampOverrides);
+  for (const ramp of lowers) {
+    const shape = rampShape(ramp, state.plate);
+    const box = shape.footprint || rampFootprint(ramp, state.plate);
+    if (box && hit(point, box)) {
+      return {
+        id: ramp.id,
+        ramp,
+        module: null,
+        lower: true,
+        groundId: ramp.groundId ?? (Number(ramp.id) - 1000),
+      };
+    }
+  }
+  for (const ramp of (view === "lower" || view === "none" ? [] : state.ramps)) {
+    if (ramp.modules?.length) {
+      const chain = buildChain(ramp);
+      for (let i = chain.modules.length - 1; i >= 0; i -= 1) {
+        const m = chain.modules[i];
+        if (m.rects?.some((r) => hit(point, r)) || (m.polygon && pointInPoly(point, m.polygon))) {
+          return { id: ramp.id, ramp, module: i };
+        }
+      }
+    }
+    // 외부 램프는 실제 그려진 모양(이격 띠 쪽) 기준으로 집기
+    let box = null;
+    try { box = rampShape(ramp, state.plate).footprint || null; } catch (e) { box = null; }
+    if (hit(point, box || rampFootprint(ramp, state.plate)) || (box && hit(point, rampFootprint(ramp, state.plate)))) {
+      return { id: ramp.id, ramp, module: null };
+    }
+  }
+  const gate = hitGate(point, state.ramps);
+  return gate ? { id: gate.id, ramp: gate, module: null } : null;
 }
 
-// 램프 발자국의 벽 쪽 끝이 벽에서 얼마나 떨어졌나(m)
-function wallDist(edge, fp, plate) {
-  return { w: fp.x, e: plate.width - (fp.x + fp.w), s: fp.y, n: plate.depth - (fp.y + fp.d) }[edge];
+function pointInPoly(p, poly) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i, i += 1) {
+    const a = poly[i]; const b = poly[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) c = !c;
+  }
+  return c;
 }
 
-function nearestWall(p, plate) {
-  const d = { w: p.x, e: plate.width - p.x, s: p.y, n: plate.depth - p.y };
-  return Object.keys(d).sort((a, b) => d[a] - d[b])[0];
+function slopeColor(slope) {
+  const s = Math.max(0, Math.min(0.17, Number(slope) || 0));
+  const t = s / 0.17;
+  // 0% 초록 → 8.5% 노랑 → 17% 빨강
+  const r = t < 0.5 ? Math.round(60 + t * 2 * 180) : Math.round(240 + (t - 0.5) * 2 * 15);
+  const g = t < 0.5 ? Math.round(160 + t * 2 * 40) : Math.round(200 - (t - 0.5) * 2 * 160);
+  const b = t < 0.5 ? Math.round(80 - t * 2 * 40) : Math.round(40 - (t - 0.5) * 2 * 20);
+  return `rgba(${r},${g},${b},0.45)`;
+}
+
+function drawModuleRamp(ctx, ramp, plate, { selected, selMod, blocked, lower, camera }) {
+  const legal = Number(plate.legalStalls) || Number(plate.stallRules?.legalStalls) || 0;
+  const plan = slopePlan(ramp, { floorHeight: plate.floorHeight || 3.2, legalStalls: legal });
+  const site = analyzeOnPlate(ramp, plate, { legalStalls: legal, blocks: plate.blockRects || [] });
+  const chain = plan.chain || buildChain(ramp);
+  // keepClear
+  (site.keepClear || []).forEach((z) => {
+    ctx.fillStyle = "rgba(60, 120, 200, 0.18)";
+    ctx.strokeStyle = "rgba(60, 120, 200, 0.55)";
+    ctx.lineWidth = 1 / camera.scale;
+    ctx.fillRect(z.x, z.y, z.w, z.d);
+    ctx.strokeRect(z.x, z.y, z.w, z.d);
+    const name = z.role === "arrival" ? "도착 6m" : z.role === "top" ? "진입 6m" : z.role === "landing" ? "착지 6m" : "6m";
+    label(ctx, name, z.x + z.w / 2, z.y + z.d / 2, "#2c5a8e");
+  });
+  (site.openings || []).forEach((op) => {
+    ctx.strokeStyle = "#2f7a3e";
+    ctx.lineWidth = 3.5 / camera.scale;
+    const thick = 0.4;
+    if (op.edge === "w") ctx.strokeRect(0, op.t - op.width / 2, thick, op.width);
+    else if (op.edge === "e") ctx.strokeRect(plate.width - thick, op.t - op.width / 2, thick, op.width);
+    else if (op.edge === "s") ctx.strokeRect(op.t - op.width / 2, 0, op.width, thick);
+    else ctx.strokeRect(op.t - op.width / 2, plate.depth - thick, op.width, thick);
+  });
+  const err = blocked || (site.issues || []).some((i) => i.level === "error");
+  chain.modules.forEach((m, i) => {
+    const pm = (plan.perModule || [])[i] || {};
+    const slope = pm.slope != null ? pm.slope : (plan.levels?.[0]?.pieces?.find((p) => p.module === i)?.slope);
+    const fill = err ? "rgba(180, 40, 32, 0.35)" : slopeColor(slope);
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = err ? "#b42318" : (selected && selMod === i ? "#1e1a16" : selected ? "#5a4a2a" : "#a8742a");
+    ctx.lineWidth = (selected && selMod === i ? 3.2 : selected || err ? 2.4 : 1.5) / camera.scale;
+    if (m.polygon && m.polygon.length >= 3) {
+      ctx.beginPath();
+      m.polygon.forEach((p, k) => (k ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (m.rects?.[0]) {
+      const r = m.rects[0];
+      ctx.fillRect(r.x, r.y, r.w, r.d);
+      ctx.strokeRect(r.x, r.y, r.w, r.d);
+    }
+    const pct = slope != null ? `${(slope * 100).toFixed(1)}%` : "";
+    const mid = m.polygon?.[0] && m.polygon[Math.floor(m.polygon.length / 2)]
+      ? { x: (m.start.x + m.end.x) / 2, y: (m.start.y + m.end.y) / 2 }
+      : (m.rects?.[0] ? { x: m.rects[0].x + m.rects[0].w / 2, y: m.rects[0].y + m.rects[0].d / 2 } : m.start);
+    if (mid && pct) label(ctx, pct, mid.x, mid.y, "#5a3d10");
+  });
+  // 시작점·방향
+  if (chain.modules[0]) {
+    const s = chain.modules[0].start;
+    ctx.fillStyle = "#1e1a16";
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, 0.45, 0, Math.PI * 2);
+    ctx.fill();
+    const rad = (s.h * Math.PI) / 180;
+    if (typeof document !== "undefined" && document.body.dataset.wizard === "5") {
+      drawBigArrow(ctx, s.x, s.y, { x: Math.cos(rad), y: Math.sin(rad) }, 4.5, "#1e1a16");
+    } else {
+    ctx.strokeStyle = "#1e1a16";
+    ctx.lineWidth = 2 / camera.scale;
+    ctx.beginPath();
+    ctx.moveTo(s.x, s.y);
+    ctx.lineTo(s.x + Math.cos(rad) * 2.5, s.y + Math.sin(rad) * 2.5);
+    ctx.stroke();
+    }
+  }
 }
 
 function projectAlong(edge, point) {
   return edge === "n" || edge === "s" ? point.x : point.y;
 }
 
-// 주차구획 색: 일반 · 확장형(연한 초록) · 장애인전용(파랑) · 친환경차(연한 노랑)
-function stallFill(stall) {
-  if (stall.type === "disabled") return "#b9d3f0";
-  if (stall.type === "parallel") return "#e6dff0";
-  if (stall.eco) return "#f3e7b0";
-  if (stall.type === "extended") return "#dcebd6";
-  return "#f7f4ee";
-}
-
-// 전기차 충전기: 칸 뒤쪽 가운데 짙은 상자 + 노란 번개
-function drawCharger(ctx, stall) {
-  const r = chargerRect(stall);
-  ctx.save();
-  ctx.fillStyle = "#2b2a28";
-  ctx.fillRect(r.x, r.y, r.w, r.d);
-  ctx.strokeStyle = "#f2c230";
-  ctx.lineWidth = 1.4 / camera.scale;
-  ctx.beginPath();
-  boltPoints(r).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-  ctx.stroke();
-  ctx.restore();
-}
-
-// 칸 폭 치수(확장형): 칸 앞쪽(차로 쪽) 가장자리 안에 작게
-function smallLabel(ctx, text, stall, color) {
-  const a = stall.aisle;
-  const x = a === "e" ? stall.x + stall.w - 0.6 : a === "w" ? stall.x + 0.6 : stall.x + stall.w / 2;
-  const y = a === "n" ? stall.y + stall.d - 0.5 : a === "s" ? stall.y + 0.5 : stall.y + stall.d / 2;
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(1, -1);
-  ctx.fillStyle = color;
-  ctx.font = `${10 / camera.scale}px Segoe UI, Malgun Gothic, sans-serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, 0, 0);
-  ctx.restore();
-}
-
-// 카스토퍼(차막이): 차로 반대쪽(뒤쪽) 벽에서 0.9m 안쪽, 가운데 1.6m
 function aisleMark(ctx, stall) {
-  if (stall.type === "parallel") return;   // 평행주차는 차막이 없음
-  const back = 0.9;
+  // (2026-11-29) 바퀴 멈춤(카스토퍼) — 칸 뒤쪽(차로 반대편)에서 0.6m 안쪽. 예전엔 차로 쪽(앞)에 그려 연석이 거꾸로 보였다.
+  const b = 0.6;
+  const s = 0.45;
   ctx.beginPath();
-  if (stall.aisle === "n" || stall.aisle === "s") {
-    const y = stall.aisle === "n" ? stall.y + back : stall.y + stall.d - back;
-    const cx = stall.x + stall.w / 2;
-    line(ctx, cx - 0.8, y, cx + 0.8, y);
-  } else {
-    const x = stall.aisle === "e" ? stall.x + back : stall.x + stall.w - back;
-    const cy = stall.y + stall.d / 2;
-    line(ctx, x, cy - 0.8, x, cy + 0.8);
-  }
+  if (stall.aisle === "n") line(ctx, stall.x + s, stall.y + b, stall.x + stall.w - s, stall.y + b);
+  if (stall.aisle === "s") line(ctx, stall.x + s, stall.y + stall.d - b, stall.x + stall.w - s, stall.y + stall.d - b);
+  if (stall.aisle === "e") line(ctx, stall.x + b, stall.y + s, stall.x + b, stall.y + stall.d - s);
+  if (stall.aisle === "w") line(ctx, stall.x + stall.w - b, stall.y + s, stall.x + stall.w - b, stall.y + stall.d - s);
 }
 
 function drawRoute(ctx) {
@@ -505,7 +1499,6 @@ function drawRoute(ctx) {
       ctx.moveTo(segment.x1, segment.y1);
       ctx.lineTo(segment.x2, segment.y2);
       ctx.stroke();
-      if (segment.head === false) return;
       const angle = Math.atan2(segment.y2 - segment.y1, segment.x2 - segment.x1);
       const size = 0.85;
       ctx.beginPath();
@@ -544,13 +1537,23 @@ function drawRoute(ctx) {
 }
 
 function drawOpening(ctx, opening, color, text) {
+  // (2026-12-01) 램프를 아직 안 찍었으면(또는 내부↔외부를 바꿔 다시 찍어야 하면) 램프와 붙은 출입구도 안 그림
+  if (!state.rampStartSet && state.entranceMode === "integrated") return;
   const point = edgePoint(opening.edge, opening.t, state.plate);
   const selected = state.selection?.type === "opening" && state.selection.id === opening.id;
+  // (2026-12-01) 외부 출입 램프(사슬)는 출입구가 램프 시작점(대지 이격선)에 있음 → 거기에 그림
+  const extRamp = (state.ramps || []).find((r) => state.rampPlacement === "external" && r.autoForm && Number.isFinite(r.x) && Number.isFinite(r.y)
+    && (r.edge ?? r.legacy?.edge) === opening.edge);
   ctx.save();
+  if (extRamp && state.entranceMode === "integrated") {
+    ctx.translate(extRamp.x, extRamp.y);
+    ctx.rotate(((Number(extRamp.heading) || 0) - 90) * Math.PI / 180);
+  } else {
   ctx.translate(point.x, point.y);
   if (opening.edge === "n") ctx.rotate(Math.PI);
   if (opening.edge === "w") ctx.rotate(-Math.PI / 2);
   if (opening.edge === "e") ctx.rotate(Math.PI / 2);
+  }
   ctx.fillStyle = color;
   ctx.fillRect(-opening.width / 2, -0.85, opening.width, 0.85);
   if (selected) {
@@ -563,12 +1566,235 @@ function drawOpening(ctx, opening, color, text) {
   ctx.restore();
 }
 
-function label(ctx, text, x, y, color) {
+function hatchRect(ctx, x, y, w, d, fill) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, d);
+  ctx.clip();
+  ctx.fillStyle = fill;
+  ctx.fillRect(x, y, w, d);
+  ctx.strokeStyle = "rgba(107, 90, 69, 0.35)";
+  ctx.lineWidth = 0.8 / (ctx.getTransform?.().a || 1);
+  const step = 1.2;
+  for (let t = -d; t < w + d; t += step) {
+    ctx.beginPath();
+    ctx.moveTo(x + t, y);
+    ctx.lineTo(x + t + d, y + d);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** 코어 안 승강기·계단 90° 회전(중심 유지). 돌리면 다른 것과 겹치면 안 돌림. */
+function rotateCoreItem(ci, labelKey) {
+  const core = state.cores[ci];
+  if (!core) return;
+  const it = coreInteriorOf(core, state.aisles, state.plate?.blockRects);
+  const items = (it?.elevators || []).concat(stairsOf(it));
+  const item = items.find((r) => r.label === labelKey);
+  if (!item) return;
+  const ed = { door: core.interiorEdit?.door ? { ...core.interiorEdit.door } : null, items: { ...(core.interiorEdit?.items || {}) } };
+  const cur = ed.items[item.label] || {};
+  const cx = item.x + item.w / 2; const cy = item.y + item.d / 2;
+  ed.items[item.label] = { ...cur, rot: !cur.rot, rx: cx - item.d / 2 - core.x, ry: cy - item.w / 2 - core.y };
+  const t = coreInteriorOf({ ...core, interiorEdit: ed }, state.aisles, state.plate?.blockRects);
+  const all = (t?.elevators || []).concat(stairsOf(t));
+  const me = all.find((r) => r.label === item.label);
+  const clash = me && all.some((r) => r !== me && Math.min(me.x + me.w, r.x + r.w) - Math.max(me.x, r.x) > 0.02 && Math.min(me.y + me.d, r.y + r.d) - Math.max(me.y, r.y) > 0.02);
+  if (clash) return;
+  state.coreIndex = ci;
+  updateCore({ interiorEdit: ed });
+}
+function rotHandleOf(item) {
+  const r = Math.max(0.45, 11 / (camera.scale || 12));   // 화면에서 약 11px — 줌아웃해도 누를 수 있게
+  return { x: item.x + item.w + r, y: item.y + item.d + r, r };
+}
+
+/** 내부 출입 램프 옮기기 — 평면 밖으로 튀어나오면 되돌리고 알림 */
+const RAMP_SNAP_KEYS = ["ramps", "cores", "lowerRampOverrides", "rampStartSet", "roadEdge", "stalls", "aisles", "columns", "drives", "route", "issues", "metrics", "spec", "openings"];
+function tryMoveRamp(id, edge, t) {
+  const internal = (state.rampPlacement || "internal") !== "external";
+  let snap = null;
+  if (internal) {
+    snap = {};
+    RAMP_SNAP_KEYS.forEach((k) => { try { snap[k] = structuredClone(state[k]); } catch (e) { snap[k] = state[k]; } });
+  }
+  moveRamp(id, edge, t);
+  if (!internal) return true;
+  const r = state.ramps.find((item) => item.id === id);
+  if (r && rampOutsidePlate(r, state.plate)) {
+    Object.assign(state, snap);
+    emit();
+    planToast("램프가 평면 밖으로 튀어나와서 이 자리엔 둘 수 없어요. 다른 위치를 찍거나 평면을 키워 주세요.");
+    return false;
+  }
+  return true;
+}
+let toastTimer = null;
+function planToast(msg) {
+  if (typeof document === "undefined") return;
+  let el = document.getElementById("plan-toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "plan-toast";
+    el.className = "plan-toast";
+    const host = document.getElementById("plan")?.parentElement || document.body;
+    host.appendChild(el);
+  }
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
+}
+
+// (2026-12-01) 램프를 끄는 동안 놓일 자리 윤곽
+// (2026-12-01) 코어 단계: 포인터가 어느 코어의 어느 변(크기 조절 손잡이) 위인지 — 고른 코어 먼저
+function coreEdgeAt(world) {
+  const tol = Math.max(0.35, 9 / (camera.scale || 12));
+  const order = state.cores.map((c, i) => i).sort((a, b) => (b === state.coreIndex) - (a === state.coreIndex));
+  for (const i of order) {
+    const c = state.cores[i];
+    if (!c) continue;
+    const inY = world.y >= c.y - tol && world.y <= c.y + c.d + tol;
+    const inX = world.x >= c.x - tol && world.x <= c.x + c.w + tol;
+    const nx = Math.abs(world.x - c.x) <= tol ? "w" : Math.abs(world.x - (c.x + c.w)) <= tol ? "e" : "";
+    const ny = Math.abs(world.y - c.y) <= tol ? "s" : Math.abs(world.y - (c.y + c.d)) <= tol ? "n" : "";
+    if (nx && ny) return { index: i, side: ny + nx };   // 모서리: 가로·세로 같이
+    if (inY && Math.abs(world.x - c.x) <= tol) return { index: i, side: "w" };
+    if (inY && Math.abs(world.x - (c.x + c.w)) <= tol) return { index: i, side: "e" };
+    if (inX && Math.abs(world.y - c.y) <= tol) return { index: i, side: "s" };
+    if (inX && Math.abs(world.y - (c.y + c.d)) <= tol) return { index: i, side: "n" };
+  }
+  return null;
+}
+
+// (2026-12-01) 램프 단계 십자선: 마우스가 가리키는 곳 + 램프 시작점이 붙을 벽 위 점
+function drawCrosshair(ctx, rect) {
+  if (!hoverScreen || typeof document === "undefined" || document.body.dataset.wizard !== "5" || !state.plate) return;
+  const { x, y, world } = hoverScreen;
+  ctx.save();
+  ctx.strokeStyle = "rgba(15, 118, 110, 0.55)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([5, 4]);
+  ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(rect.width, y + 0.5); ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, rect.height); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = "#0f766e"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(x - 10, y); ctx.lineTo(x + 10, y); ctx.moveTo(x, y - 10); ctx.lineTo(x, y + 10); ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.stroke();
+  // 내부형: 클릭하면 시작점이 붙을 가장 가까운 벽 위 점
+  if ((state.rampPlacement || "internal") !== "external") {
+    const P = state.plate;
+    const e = nearestWall({ x: Math.max(0, Math.min(P.width, world.x)), y: Math.max(0, Math.min(P.depth, world.y)) }, P);
+    const wp = edgePoint(e.edge, e.t, P);
+    if (wp) {
+      const sx = rect.width / 2 + (wp.x - camera.x) * camera.scale;
+      const sy = rect.height / 2 - (wp.y - camera.y) * camera.scale;
+      ctx.setLineDash([3, 3]); ctx.strokeStyle = "rgba(180, 83, 9, 0.8)"; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(sx, sy); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = "#b45309"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(sx, sy, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+  }
+  const txt = `X ${world.x.toFixed(1)}  Y ${world.y.toFixed(1)}`;
+  ctx.font = "12px system-ui, sans-serif";
+  const tw = ctx.measureText(txt).width;
+  ctx.fillStyle = "rgba(255,255,255,0.9)";
+  ctx.fillRect(x + 12, y + 12, tw + 10, 18);
+  ctx.fillStyle = "#0f766e";
+  ctx.fillText(txt, x + 17, y + 25);
+  ctx.restore();
+}
+
+function drawRampGhost(ctx, d, plate) {
+  const cur = state.ramps.find((r) => r.id === d.id);
+  if (!cur) return;
+  const pv = d.preview;
+  let rect = null; let start = null; let dir = null;
+  const W = Number(cur.width) || 6;
+  if (pv.ext) {
+    const m = (plate.siteMargins && Number(plate.siteMargins[pv.edge])) || (plate.siteMargin == null ? 20 : Number(plate.siteMargin)) || 6;
+    const L = Math.max(m, 6);
+    if (pv.edge === "s") { rect = { x: pv.t - W / 2, y: -m, w: W, d: L }; start = { x: pv.t, y: -m }; dir = { x: 0, y: 1 }; }
+    else if (pv.edge === "n") { rect = { x: pv.t - W / 2, y: plate.depth + m - L, w: W, d: L }; start = { x: pv.t, y: plate.depth + m }; dir = { x: 0, y: -1 }; }
+    else if (pv.edge === "w") { rect = { x: -m, y: pv.t - W / 2, w: L, d: W }; start = { x: -m, y: pv.t }; dir = { x: 1, y: 0 }; }
+    else { rect = { x: plate.width + m - L, y: pv.t - W / 2, w: L, d: W }; start = { x: plate.width + m, y: pv.t }; dir = { x: -1, y: 0 }; }
+  } else {
+    const g = { ...(cur.legacy || {}), ...cur, edge: pv.edge, t: pv.t };
+    delete g.modules; delete g.x; delete g.y; delete g.heading; delete g.legacy;
+    try { const sh = rampShape(g, plate); rect = sh.footprint || rampFootprint(g, plate); } catch (e) { rect = null; }
+    const P = edgePoint(pv.edge, pv.t, plate);
+    start = P;
+    dir = pv.edge === "s" ? { x: 0, y: 1 } : pv.edge === "n" ? { x: 0, y: -1 } : pv.edge === "w" ? { x: 1, y: 0 } : { x: -1, y: 0 };
+  }
+  ctx.save();
+  if (rect) {
+    ctx.fillStyle = "rgba(15, 118, 110, 0.18)";
+    ctx.strokeStyle = "#0f766e";
+    ctx.lineWidth = 2.4 / camera.scale;
+    ctx.setLineDash([6 / camera.scale, 4 / camera.scale]);
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.d);
+    ctx.strokeRect(rect.x, rect.y, rect.w, rect.d);
+    ctx.setLineDash([]);
+  }
+  if (start && dir) drawBigArrow(ctx, start.x + dir.x * 1.2, start.y + dir.y * 1.2, dir, 5, "#0f766e");
+  ctx.restore();
+}
+// 굵은 화살표(흰 테두리) — 어두운·밝은 바탕 어디서나 보이게
+function drawBigArrow(ctx, x, y, dir, L, color) {
+  const dx = dir.x; const dy = dir.y;
+  const x1 = x + dx * L; const y1 = y + dy * L;
+  const head = Math.min(1.8, L * 0.45); const hw = head * 0.6;
+  const shaftEnd = { x: x1 - dx * head * 0.9, y: y1 - dy * head * 0.9 };
+  ctx.save();
+  ctx.lineCap = "round";
+  [["#ffffff", 7], [color, 4]].forEach(([c, w]) => {
+    ctx.strokeStyle = c; ctx.lineWidth = w / camera.scale;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(shaftEnd.x, shaftEnd.y); ctx.stroke();
+  });
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x1 - dx * head - dy * hw, y1 - dy * head + dx * hw);
+  ctx.lineTo(x1 - dx * head + dy * hw, y1 - dy * head - dx * hw);
+  ctx.closePath();
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3 / camera.scale; ctx.stroke();
+  ctx.fillStyle = color; ctx.fill();
+  ctx.restore();
+}
+
+function drawRampTag(ctx, tag, cam) {
+  if (!tag) return;
+  // (2026-12-01) 램프 단계에서는 방향 화살표를 크게(흰 테두리)
+  if (typeof document !== "undefined" && document.body.dataset.wizard === "5") {
+    const L5 = 4.5;
+    drawBigArrow(ctx, tag.x - tag.dir.x * L5 / 2, tag.y - tag.dir.y * L5 / 2, tag.dir, L5, "#1e1a16");
+    label(ctx, tag.text, tag.x - tag.dir.y * 2.0, tag.y + tag.dir.x * 2.0, "#1e1a16");
+    return;
+  }
+  const L = 2.2;
+  const dx = tag.dir.x; const dy = tag.dir.y;
+  const x0 = tag.x - dx * L / 2; const y0 = tag.y - dy * L / 2;
+  const x1 = tag.x + dx * L / 2; const y1 = tag.y + dy * L / 2;
+  ctx.save();
+  ctx.strokeStyle = "#1e1a16";
+  ctx.fillStyle = "#1e1a16";
+  ctx.lineWidth = 1.6 / cam.scale;
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+  const hx = -dy * 0.45; const hy = dx * 0.45;
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x1 - dx * 0.8 + hx, y1 - dy * 0.8 + hy); ctx.lineTo(x1 - dx * 0.8 - hx, y1 - dy * 0.8 - hy); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  label(ctx, tag.text, tag.x - dy * 1.4, tag.y + dx * 1.4, "#1e1a16");
+}
+
+function label(ctx, text, x, y, color, boxW, boxD) {
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(1, -1);
   ctx.fillStyle = color;
-  ctx.font = `${13 / camera.scale}px Segoe UI, Malgun Gothic, sans-serif`;
+  // 칸(boxW×boxD m)이 주어지면 그 안에 들어가게 글자를 줄임 — 축소했을 때 EL·계단 글자가 서로 덮던 것
+  let px = 13 / camera.scale;
+  if (boxW && boxD) px = Math.min(px, boxD * 0.45, (boxW * 0.9) / Math.max(1, String(text).length * 0.62));
+  ctx.font = `${px}px Segoe UI, Malgun Gothic, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(text, 0, 0);
@@ -618,13 +1844,225 @@ function dimension(ctx, plate) {
 }
 
 function drawSite(ctx, plate) {
-  const m = siteMarginsOf({ siteMargin: state.siteMargin, ...plate, siteMargins: state.siteMargins });
-  if (!state.ramps.some((ramp) => ramp.placement === "external")) return;
+  // 대지 이격: 점선으로 표시 (공통·방향별). 내부 램프면 코어 단계부터는 필요 없어 숨김(외부 램프만 이격 안에 놓임)
+  const wz = typeof document !== "undefined" ? Number(document.body.dataset.wizard) : 0;
+  const external = (state.ramps || []).some((r) => r.placement === "external") || state.rampPlacement === "external";
+  if (wz >= 6 && !external) return;
+  // (2026-12-01) 방향마다 직접 넣은 이격만 그림(안 넣은 면은 안 그림)
+  const ent = state.siteMargins || {};
+  const has = (k) => ent[k] != null && ent[k] !== "" && Number.isFinite(Number(ent[k])) && Number(ent[k]) > 0.05;
+  if (!["n", "s", "e", "w"].some(has)) return;
+  const m = { n: has("n") ? Number(ent.n) : 0, s: has("s") ? Number(ent.s) : 0, e: has("e") ? Number(ent.e) : 0, w: has("w") ? Number(ent.w) : 0 };
+  const W = plate.width; const D = plate.depth;
   ctx.save();
-  ctx.strokeStyle = "#8a8175";
-  ctx.lineWidth = 1 / camera.scale;
-  ctx.strokeRect(-m.w, -m.s, plate.width + m.w + m.e, plate.depth + m.s + m.n);
+  ctx.strokeStyle = "#64748b";
+  ctx.fillStyle = "#64748b";
+  ctx.lineWidth = 1.4 / camera.scale;
+  ctx.setLineDash([1.8, 1.2]);
+  ctx.beginPath();
+  if (has("s")) { ctx.moveTo(-m.w, -m.s); ctx.lineTo(W + m.e, -m.s); }
+  if (has("n")) { ctx.moveTo(-m.w, D + m.n); ctx.lineTo(W + m.e, D + m.n); }
+  if (has("w")) { ctx.moveTo(-m.w, -m.s); ctx.lineTo(-m.w, D + m.n); }
+  if (has("e")) { ctx.moveTo(W + m.e, -m.s); ctx.lineTo(W + m.e, D + m.n); }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const fs = 12 / camera.scale;
+  ctx.font = `${fs}px "Pretendard", sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  if (has("s")) ctx.fillText(`이격 ${fmtM(m.s)}`, W / 2, -m.s / 2);
+  if (has("n")) ctx.fillText(`이격 ${fmtM(m.n)}`, W / 2, D + m.n / 2);
+  if (has("w")) {
+    ctx.save();
+    ctx.translate(-m.w / 2, D / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText(`이격 ${fmtM(m.w)}`, 0, 0);
+    ctx.restore();
+  }
+  if (has("e")) {
+    ctx.save();
+    ctx.translate(W + m.e / 2, D / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText(`이격 ${fmtM(m.e)}`, 0, 0);
+    ctx.restore();
+  }
+  // 주차장 외벽(실선)과 구분 — 다각형
+  const poly = polygonFromPlate(plate);
+  ctx.strokeStyle = "#1e293b";
+  ctx.lineWidth = 2 / camera.scale;
+  ctx.beginPath();
+  poly.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.closePath();
+  ctx.stroke();
   ctx.restore();
+}
+
+/** 균일 바깥 오프셋(마이터). 실패 시 bbox 확장. */
+function offsetOutwardApprox(poly, dist) {
+  if (!(dist > 0) || !poly?.length) return poly || [];
+  const n = poly.length;
+  const out = [];
+  for (let i = 0; i < n; i += 1) {
+    const prev = poly[(i - 1 + n) % n];
+    const cur = poly[i];
+    const next = poly[(i + 1) % n];
+    const e1 = { x: cur.x - prev.x, y: cur.y - prev.y };
+    const e2 = { x: next.x - cur.x, y: next.y - cur.y };
+    const L1 = Math.hypot(e1.x, e1.y) || 1;
+    const L2 = Math.hypot(e2.x, e2.y) || 1;
+    // CCW 오른쪽 = 바깥
+    const n1 = { x: e1.y / L1, y: -e1.x / L1 };
+    const n2 = { x: e2.y / L2, y: -e2.x / L2 };
+    const bis = { x: n1.x + n2.x, y: n1.y + n2.y };
+    const bl = Math.hypot(bis.x, bis.y);
+    if (bl < 1e-6) {
+      out.push({ x: cur.x + n1.x * dist, y: cur.y + n1.y * dist });
+      continue;
+    }
+    const dot = Math.max(-0.999, Math.min(0.999, (n1.x * bis.x + n1.y * bis.y) / bl));
+    const scale = dist / Math.max(0.2, dot);
+    out.push({ x: cur.x + (bis.x / bl) * scale, y: cur.y + (bis.y / bl) * scale });
+  }
+  return out;
+}
+
+function fmtM(v) {
+  const n = Number(v);
+  return `${Number.isInteger(n) ? n : n.toFixed(1)}m`;
+}
+
+/** 코어 내부 승강기·계단·전실·출입문 표시. */
+function drawCoreInterior(ctx, interior, scale) {
+  if (!interior) return;
+  const lw = 1.1 / (scale || 12);
+  if (interior.lobby) {
+    ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
+    ctx.fillRect(interior.lobby.x, interior.lobby.y, interior.lobby.w, interior.lobby.d);
+  }
+  (interior.elevators || []).forEach((el) => {
+    ctx.fillStyle = "rgba(30, 30, 30, 0.55)";
+    ctx.strokeStyle = "#1a1a1a";
+    ctx.lineWidth = lw;
+    ctx.fillRect(el.x, el.y, el.w, el.d);
+    ctx.strokeRect(el.x, el.y, el.w, el.d);
+    // 카 문 힌트
+    ctx.strokeStyle = "#94a3b8";
+    ctx.beginPath();
+    ctx.moveTo(el.x + el.w * 0.15, el.y + el.d * 0.08);
+    ctx.lineTo(el.x + el.w * 0.85, el.y + el.d * 0.08);
+    ctx.stroke();
+    label(ctx, el.label || "EL", el.x + el.w / 2, el.y + el.d / 2, "#f8fafc", el.w, el.d);
+  });
+  stairsOf(interior).forEach((st) => {
+    ctx.fillStyle = "rgba(100, 116, 139, 0.25)";
+    ctx.strokeStyle = "#475569";
+    ctx.lineWidth = lw;
+    ctx.fillRect(st.x, st.y, st.w, st.d);
+    ctx.strokeRect(st.x, st.y, st.w, st.d);
+    const steps = 5;
+    ctx.strokeStyle = "#64748b";
+    for (let i = 1; i < steps; i += 1) {
+      const t = i / steps;
+      ctx.beginPath();
+      if (st.w >= st.d) {
+        ctx.moveTo(st.x + st.w * t, st.y);
+        ctx.lineTo(st.x + st.w * t, st.y + st.d);
+      } else {
+        ctx.moveTo(st.x, st.y + st.d * t);
+        ctx.lineTo(st.x + st.w, st.y + st.d * t);
+      }
+      ctx.stroke();
+    }
+    label(ctx, st.label && st.label !== "ST" ? `계단${st.label.slice(2)}` : "계단", st.x + st.w / 2, st.y + st.d / 2, "#334155", st.w, st.d);
+  });
+  if (interior.door) {
+    const d = interior.door;
+    ctx.strokeStyle = "#0f766e";
+    ctx.lineWidth = 2.4 / (scale || 12);
+    ctx.beginPath();
+    if (d.w >= d.d) {
+      ctx.moveTo(d.x, d.y + d.d / 2);
+      ctx.lineTo(d.x + d.w, d.y + d.d / 2);
+    } else {
+      ctx.moveTo(d.x + d.w / 2, d.y);
+      ctx.lineTo(d.x + d.w / 2, d.y + d.d);
+    }
+    ctx.stroke();
+  }
+}
+
+// ── (2026-12-01) 램프 단계 대지 지도 ─────────────────────────────
+// 크기 단계에서 지도 위에 그린 외곽(parkPolygonGeo)이 있으면 그 자리, 없으면 조회 지점에 주차장 가운데를 맞춤
+const mapTiles = new Map();
+let mapSource = 0;   // 0 = 브이월드, 1 = OSM.de, 2 = 없음
+const MAP_SOURCES = [
+  "https://xdworld.vworld.kr/2d/Base/service/{z}/{x}/{y}.png",
+  "https://tile.openstreetmap.de/{z}/{x}/{y}.png",
+];
+function plateGeo(plate) {
+  const c = state.demand && state.demand.sitePoint;
+  if (!c || !Number.isFinite(c.x) || !Number.isFinite(c.y)) return null;
+  const g = state.parkPolygonGeo;
+  const kx = 111320 * Math.cos((c.y * Math.PI) / 180);
+  const ky = 110540;
+  if (g && g.center && g.pts && g.pts.length >= 3 && state.parkPolygon && state.parkPolygon.length >= 3) {
+    const xs = g.pts.map((p) => p[0]); const ys = g.pts.map((p) => p[1]);
+    const w = Math.max(...xs) - Math.min(...xs); const d = Math.max(...ys) - Math.min(...ys);
+    if (Math.abs(w - plate.width) < 0.6 && Math.abs(d - plate.depth) < 0.6) {
+      const gkx = 111320 * Math.cos((g.center.y * Math.PI) / 180);
+      return { lon0: g.center.x, lat0: g.center.y, kx: gkx, ky, ox: Math.min(...xs), oy: Math.min(...ys) };
+    }
+  }
+  return { lon0: c.x, lat0: c.y, kx, ky, ox: -plate.width / 2, oy: -plate.depth / 2 };
+}
+function drawSiteMap(ctx, plate) {
+  if (typeof document === "undefined" || document.body.dataset.wizard !== "5" || mapSource > 1) return false;
+  const geo = plateGeo(plate);
+  if (!geo) return false;
+  const z = 19; const n = 2 ** z;
+  const toLon = (x) => geo.lon0 + (x + geo.ox) / geo.kx;
+  const toLat = (y) => geo.lat0 + (y + geo.oy) / geo.ky;
+  const toX = (lon) => (lon - geo.lon0) * geo.kx - geo.ox;
+  const toY = (lat) => (lat - geo.lat0) * geo.ky - geo.oy;
+  const lon2x = (lon) => ((lon + 180) / 360) * n;
+  const lat2y = (lat) => ((1 - Math.log(Math.tan((lat * Math.PI) / 180) + 1 / Math.cos((lat * Math.PI) / 180)) / Math.PI) / 2) * n;
+  const x2lon = (x) => (x / n) * 360 - 180;
+  const y2lat = (y) => (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n))) * 180) / Math.PI;
+  const pad = 70;
+  const x0 = Math.floor(lon2x(toLon(-pad))); const x1 = Math.floor(lon2x(toLon(plate.width + pad)));
+  const y0 = Math.floor(lat2y(toLat(plate.depth + pad))); const y1 = Math.floor(lat2y(toLat(-pad)));
+  if ((x1 - x0 + 1) * (y1 - y0 + 1) > 80) return false;
+  const url = MAP_SOURCES[mapSource];
+  let drew = false;
+  ctx.save();
+  for (let tx = x0; tx <= x1; tx += 1) {
+    for (let ty = y0; ty <= y1; ty += 1) {
+      const href = url.replace("{z}", z).replace("{x}", tx).replace("{y}", ty);
+      let img = mapTiles.get(href);
+      if (!img) {
+        img = new Image();
+        img.crossOrigin = "anonymous";   // 캔버스를 PNG로 저장할 수 있게(CORS 안 되는 곳은 다음 지도로)
+        img.referrerPolicy = "no-referrer";
+        img.onload = () => requestDraw();
+        img.onerror = () => { if (MAP_SOURCES[mapSource] === url) { mapSource += 1; requestDraw(); } };
+        img.src = href;
+        mapTiles.set(href, img);
+      }
+      if (!(img.complete && img.naturalWidth)) continue;
+      const lx = toX(x2lon(tx)); const rx = toX(x2lon(tx + 1));
+      const ty0 = toY(y2lat(ty)); const ty1 = toY(y2lat(ty + 1));
+      // 화면은 y가 위로(ctx.scale(1,-1)) — 타일은 위쪽(북)이 ty0
+      ctx.save();
+      ctx.translate(lx, ty0);
+      ctx.scale(1, -1);
+      ctx.globalAlpha = 0.9;
+      ctx.drawImage(img, 0, 0, rx - lx, ty0 - ty1);
+      ctx.restore();
+      drew = true;
+    }
+  }
+  ctx.restore();
+  return drew;
 }
 
 function overlayImage() {
@@ -708,88 +2146,4 @@ function paintNorth(ctx, rect) {
   ctx.textAlign = "center";
   ctx.fillText("N", 0, -26);
   ctx.restore();
-}
-
-// 내부 램프와 묶인 출입구는 벽에 표시하지 않는다(차는 벽이 아니라 램프로 드나든다).
-function visibleOpenings() {
-  return state.openings.filter((opening) => !(opening.linkedRamp && state.ramps.some((ramp) => ramp.id === opening.linkedRamp && (ramp.placement || "internal") !== "external")));
-}
-
-function validOutline(plate) {
-  return plate && plate.outline && !outlineProblem(plate.outline) ? plate.outline : null;
-}
-
-// 평면 만들기 전: 지금 정한 주차장 모양(그린 외곽 또는 가로×세로 직사각형)만 미리 보여 준다(배치 계산 없음).
-function drawPreview(ctx, rect) {
-  // 아직 외곽을 그리거나 크기를 직접 넣지 않았으면 안내만(기본 48×42 사각형은 띄우지 않음)
-  if (!state.outline && !state.sizeSet) {
-    ctx.fillStyle = "#6f675f";
-    ctx.font = "16px Segoe UI, Malgun Gothic, sans-serif";
-    ctx.fillText("주차장 외곽을 그리거나 '법정 대수로 크기 추천'을 누르세요.", 28, 48);
-    return;
-  }
-  const pts = state.outline && state.outline.length >= 3 ? state.outline
-    : [[0, 0], [state.parkWidth, 0], [state.parkWidth, state.parkDepth], [0, state.parkDepth]];
-  ctx.fillStyle = "#6f675f";
-  ctx.font = "15px Segoe UI, Malgun Gothic, sans-serif";
-  ctx.fillText(state.outline ? "그린 주차장 외곽 — 조건을 다 넣고 '평면 만들기'를 누르면 배치를 계산합니다." : "주차장 크기 — 조건을 다 넣고 '평면 만들기'를 누르면 배치를 계산합니다.", 28, 40);
-  const xs = pts.map((p) => p[0]); const ys = pts.map((p) => p[1]);
-  const W = Math.max(...xs) - Math.min(...xs); const D = Math.max(...ys) - Math.min(...ys);
-  if (!(W > 0 && D > 0)) return;
-  const pad = 70; const top = 70;
-  const k = Math.min((rect.width - pad * 2) / W, (rect.height - top - pad) / D);
-  const ox = (rect.width - W * k) / 2 - Math.min(...xs) * k;
-  const oy = top + (rect.height - top - pad + D * k) / 2 + Math.min(...ys) * k;
-  const P = ([x, y]) => [ox + x * k, oy - y * k];
-  ctx.beginPath();
-  pts.forEach((p, i) => { const [a, b] = P(p); if (i) ctx.lineTo(a, b); else ctx.moveTo(a, b); });
-  ctx.closePath();
-  ctx.fillStyle = "#fbfaf7";
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = "#3d3832";
-  ctx.stroke();
-  ctx.fillStyle = "#1f4e79";
-  ctx.font = "12px Segoe UI, Malgun Gothic, sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  const ccw = pts.reduce((sum, [x, y], i) => { const [x2, y2] = pts[(i + 1) % pts.length]; return sum + x * y2 - x2 * y; }, 0) > 0;
-  pts.forEach((p, i) => {
-    const q = pts[(i + 1) % pts.length];
-    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
-    if (len * k < 30) return;
-    // 바깥쪽 법선 방향으로 글자를 띄움
-    let nx = (q[1] - p[1]) / len; let ny = -(q[0] - p[0]) / len;
-    if (!ccw) { nx = -nx; ny = -ny; }
-    const label = `${+len.toFixed(2)}m`;
-    const off = (10 + Math.abs(nx) * ctx.measureText(label).width / 2 + Math.abs(ny) * 4) / k;
-    const [a, b] = P([(p[0] + q[0]) / 2 + nx * off, (p[1] + q[1]) / 2 + ny * off]);
-    ctx.fillText(label, a, b);
-  });
-  // 램프 시작점(빨간 원)
-  const rs = state.rampStart;
-  if (rs) {
-    const W = state.parkWidth; const D = state.parkDepth; const off = rs.offset || 0;
-    const rp = rs.p ? rs.p : rs.edge === "s" ? [rs.t, off] : rs.edge === "n" ? [rs.t, D - off] : rs.edge === "w" ? [off, rs.t] : [W - off, rs.t];
-    const [a, b] = P(rp);
-    // 방향 화살표(찍은 지점까지, 없으면 8m)
-    const dir = rs.dir || ({ s: "n", n: "s", w: "e", e: "w" })[rs.edge];
-    const v = { n: [0, 1], s: [0, -1], e: [1, 0], w: [-1, 0] }[dir];
-    const tp = rs.tip || [rp[0] + v[0] * 8, rp[1] + v[1] * 8];
-    const [ta, tb] = P(tp);
-    const ang = Math.atan2(tb - b, ta - a);
-    ctx.strokeStyle = "#e0312a"; ctx.fillStyle = "#e0312a"; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(ta, tb); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(ta, tb);
-    ctx.lineTo(ta - 11 * Math.cos(ang - 0.45), tb - 11 * Math.sin(ang - 0.45));
-    ctx.lineTo(ta - 11 * Math.cos(ang + 0.45), tb - 11 * Math.sin(ang + 0.45));
-    ctx.closePath(); ctx.fill();
-    ctx.beginPath(); ctx.arc(a, b, 8, 0, Math.PI * 2);
-    ctx.fillStyle = "#e0312a"; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = "#fff"; ctx.stroke();
-    ctx.fillStyle = "#b3241e"; ctx.font = "bold 12px Segoe UI, Malgun Gothic, sans-serif"; ctx.textAlign = "left";
-    ctx.textBaseline = "middle"; ctx.lineWidth = 4; ctx.strokeStyle = "#fbfaf7";
-    ctx.strokeText("램프 시작", a + 12, b - 12); ctx.fillText("램프 시작", a + 12, b - 12);
-  }
-  ctx.textAlign = "start";
-  ctx.textBaseline = "alphabetic";
 }

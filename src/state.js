@@ -1,64 +1,122 @@
-import { outlineProblem, bboxOf } from "./outline.js?v=306";
-import { calculateDemand, emptyDemand } from "./demand.js?v=306";
+import { calculateDemand, emptyDemand } from "./demand.js?v=489";
+import { stallRuleTargets } from "./stallTypes.js?v=489";
 import {
   basementCount,
+  bestLayoutFor,
   clampCore,
   clampOpening,
   defaultCore,
+  defaultCores,
   defaultRampLength,
-  FLOOR_H,
-  minStraightRampLength,
-  rampTransitions,
-  rampPositionCheck,
+  defaultTower,
+  externalRampClearance,
   generateVariants,
   intervalsOverlap,
   layoutParking,
+  lowerFloorRamp,
+  rampShape,
   referenceCase,
-  searchPlacement,
-  snapCore,
-} from "./layout.js?v=306";
+  siteMarginsOf,
+  coreInterior,
+  nudgeCoresClearOfRamps,
+  snapCoreToCells,
+  rampKeepOut,
+  pickCoreDoorSide,
+  spaceCoresForTowers,
+  stairCore,
+  stairCoreInterior,
+  towerBlockRects,
+  coreGridLines,
+  fixedGridVariants,
+  towerTransferNotes,
+} from "./layout.js?v=489";
+import {
+  addModule as chainAddModule,
+  applyPlateMeta,
+  autoFit as chainAutoFit,
+  isLegacyEquivalent as modulesLegacyEq,
+  migrateLegacy,
+  moveRamp as chainMoveRamp,
+  removeModule as chainRemoveModule,
+  rotateRamp as chainRotateRamp,
+  setLength as chainSetLength,
+  slopePlan,
+  analyzeOnPlate,
+  buildChain,
+  buildChain as buildRampChain,
+} from "./rampModules.js?v=489";
+import {
+  normalizePolygon,
+  outsideBlockRects,
+  isRectangularPlate,
+  plateDimsFromPolygon,
+  polygonFromPlate,
+  rectPolygon,
+  validatePolygon,
+} from "./polygon.js?v=489";
 
 export const state = {
   step: 1,
   households: 100,
   demand: emptyDemand(),
   floorView: "all",
-  resultTab: "model",
+  resultTab: "plan",
+  siteType: "single",
+  buildings: [],
   parkWidth: 48,
   parkDepth: 42,
-  // 주차장 외곽 다각형(직사각형이 아닐 때). [[x,y],...] m, 왼쪽 아래 = 0,0. null이면 직사각형.
-  outline: null,
-  outlineGeo: null,   // 대지 위에 그린 원본 { center: 경위도, pts: 중심 기준 m } (2D에 다시 보여 주기용)
+  /** "rect" | "draw" | "coords" */
+  plateShapeMode: "rect",
+  /** 반시계 다각형(m). null이면 사각형 parkWidth×parkDepth */
+  parkPolygon: null,
+  platePolyError: "",
   columnSpacing: 8.1,
   columnWidth: 0.5,
   columnDepth: 0.5,
-  wallColumns: "back",   // 벽 쪽 줄 기둥: back = 외벽에 붙임, front = 안쪽(주차줄 앞·모듈선)으로 당김
-  minClear: 0,   // 기둥 면과 주차칸 선 사이 여유. 법정 값 없음(칸 크기만 확보하면 됨).
+  minClear: 0,
   siteMargin: 20,
   siteMargins: { n: null, s: null, e: null, w: null },
-  roadEdge: "w",   // 도로에 접한 변: 램프·출입구를 이 변에 둔다
-  noCore: false,   // 사용자가 코어를 모두 지운 상태(평면 만들기 때 기본 코어를 다시 넣지 않음)
-  coreAuto: false,  // 평면 만들기 때 코어 자리 자동 탐색 여부. 기본 끔(오래 걸림) — 평면에서 끌어 옮기거나 "코어 자리 자동 찾기" 버튼으로
-  rampPos: "start", // 기본은 직접 지정(자동은 세 자리를 다 짜 봐서 오래 걸림). 그 변 안 램프 위치: auto(대수 최대) · start(서/남 끝) · mid · end(동/북 끝)   // 방향별 대지 여유(비우면 공통 값)
-  // 장애인전용 주차구획. 적용 대상인지는 법정 대수(10대 이상)로 판단한다.
-  stallRules: { disabled: true, disabledRate: 0.03, ecoMode: "auto", ecoRate: 0.05, parallel: true },
-  rampPlacement: "internal",
-  entranceMode: "separate",
+  floorHeight: 3.2,
+  spansX: "",
+  columnAuto: true,
+  coreSnap: true,     // 코어를 기둥 격자 칸에 맞춤
+  pruneFragments: true,  // 줄에서 떨어진 1~2대 조각 칸 빼기
+  gridOnly: true,        // (2026-11-30) 기둥 격자 반듯한 안(격자 우선 엔진) 우선
+  removedCols: [],       // (2026-11-30) 코어 단계에서 뺀 격자 교점 기둥 "x,y"
+  removedStalls: [],     // (2026-11-30) 결과 단계에서 Shift+클릭으로 뺀 주차칸(칸 중심 "x,y")
+  corePlaced: false,
+  corePreview: null,  // 코어 단계: 고른 크기가 놓일 자리 미리보기(깜빡임)
+  coreFlash: null,    // 코어 단계: 목록에서 고른 코어 잠깐 깜빡임 {index, until}  // 코어 단계: 사용자가 크기 정하고 「코어 놓기」를 눌러야 코어가 생김
+  gridOptions: null,  // 코어 단계에서 계산한 기둥 격자 후보 [{cx, cy, stalls, score}]
+  gridChosen: -1,
+  gridKey: "",   // 기둥 간격 자동: 추천 단계에서 여러 가로·세로 간격(2·3·4대, 섞은 간격)을 돌려 고름
+  spansY: "",
+  trimDeadEnds: true,
+  wallColumns: "front",
+  noGroundAccess: false,
+  roadEdge: "w",
+  coreSet: false,   // 사용자가 코어를 직접 놓았으면 엔진이 코어를 옮기지 않음
+  rampPos: "auto",
+  stallRules: {
+    disabled: true,
+    disabledRate: 0.04,
+    parallel: false,   // (2026-12-01) 자투리 평행주차 기능 뺌
+    ecoMode: "auto",
+    ecoRate: 0.05,
+  },
+  coreAuto: true,
+  coreSearch: null,
+  rampPlacement: "internal",   // (2026-12-01) 기본 내부(사용자가 외부 선택 가능)
+  rampForm: "auto",
+  lowerRampForm: "auto",
+  lowerRampMode: "same",   // 기본: 출입 램프와 같은 자리
+  /** 층간 램프 위치 덮어쓰기 { [groundId]: { edge, t, x?, y? } } */
+  lowerRampOverrides: {},
+  entranceMode: "integrated",
   circulation: "ccw",
   entranceWidth: 6,
   rampWidth: 6,
-  rampLength: minStraightRampLength(),
-  // 도로와 접하는 부분부터 3m는 8.5% 이하 (주차장법 시행규칙 제6조①5바)
-  // 층고(m). 유효높이 = 층고 − 슬래브 0.28m가 차로 기준 2.3m 이상이어야 한다.
-  floorHeight: 3.2,
-  // 층마다 층고가 다르면 [B1, B2, …] (m). null이면 모든 층 floorHeight. 켜져 있으면 floorHeight = 가장 높은 층고(램프 길이 기준).
-  floorHeights: null,
-  noGroundAccess: true,   // 공동주택: 지상에 동별 차량 접근 없음(지상공원형) → 지하 차로 높이 2.7m
-  // 기둥 간격을 가로·세로 따로 쓸 때 (예: "8.1,8.4,9"). 비우면 columnSpacing 하나로.
-  spansX: "",
-  spansY: "",
-  // 막다른 차로 정리 + 진입 불가 칸 제외
-  trimDeadEnds: true,
+  rampLength: null,   // 비우면 층고·법정 경사로 자동(법정 최소)
   plate: null,
   columns: [],
   stalls: [],
@@ -83,8 +141,6 @@ export const state = {
   ramps: [],
   variants: [],
   variantIndex: 0,
-  // 배치안 옵션: 장애인 칸 코어 옆 · 칸 방향 통일 · 코어 램프 옆 (세 배치안 모두에 적용)
-  variantOptions: { coreAisle: false, uniform: false, coreRamp: false },
   spec: null,
   revealStage: 6,
   referenceNotes: [],
@@ -102,62 +158,266 @@ export function subscribe(listener) {
 }
 
 export function emit() {
+  try { alignedOpenings(); } catch (e) { /* 출입구 맞춤 실패는 무시 */ }   // 외부 U자·180° 출입구를 다리 위치에
   listeners.forEach((listener) => listener());
 }
 
 export function plateFromState() {
-  const poly = state.outline && !outlineProblem(state.outline) ? state.outline : null;
-  if (poly) {
-    const b = bboxOf(poly);
-    state.parkWidth = round1(b.w);
-    state.parkDepth = round1(b.d);
+  const rules = currentStallRules();
+  const spansX = parseSpans(state.spansX);
+  const spansY = parseSpans(state.spansY);
+  let width = round1(state.parkWidth);
+  let depth = round1(state.parkDepth);
+  let polygon = null;
+  state.platePolyError = "";
+  if (state.parkPolygon && state.parkPolygon.length >= 3) {
+    const errs = validatePolygon(state.parkPolygon);
+    if (errs.length) {
+      state.platePolyError = errs.join(" ");
+      polygon = normalizePolygon(state.parkPolygon);
+    } else {
+      const dims = plateDimsFromPolygon(state.parkPolygon);
+      polygon = dims.polygon;
+      width = dims.width;
+      depth = dims.depth;
+      state.parkWidth = width;
+      state.parkDepth = depth;
+    }
+  } else {
+    polygon = rectPolygon(width, depth);
   }
-  return {
-    outline: poly,
-    width: round1(state.parkWidth),
-    depth: round1(state.parkDepth),
+  const plate = {
+    width,
+    depth,
+    polygon,
     spacing: round1(state.columnSpacing),
     columnWidth: round1(state.columnWidth),
     columnDepth: round1(state.columnDepth),
     minClear: round1(state.minClear * 100) / 100,
-    wallColumns: state.wallColumns || "back",
     siteMargin: round1(state.siteMargin),
-    siteMargins: state.siteMargins,
+    siteMargins: { ...(state.siteMargins || {}) },
+    floorHeight: round1(state.floorHeight),
+    // 코어를 격자 칸에 맞추는 동안은 간격을 비워 두지 않는다(엔진이 배치마다 기둥 줄을 따로 잡으면 코어와 어긋남)
+    spansX: spansX.values && spansX.values.length ? spansX.values : (state.coreSnap !== false && state.siteType !== "complex" ? [round1(state.columnSpacing)] : spansX.values),
+    spansY: spansY.values && spansY.values.length ? spansY.values : (state.coreSnap !== false && state.siteType !== "complex" ? [round1(state.columnSpacing)] : spansY.values),
+    trimDeadEnds: Boolean(state.trimDeadEnds),
+    wallColumns: state.wallColumns || "front",
+    noGroundAccess: Boolean(state.noGroundAccess),
+    roadEdge: state.roadEdge || "w",
+    rampPos: state.rampPos || "auto",
+    pruneFragments: state.pruneFragments !== false,
+    gridOnly: state.gridOnly !== false,
+    removedCols: (state.removedCols || []).slice(),
     rampPlacement: state.rampPlacement,
-    roadEdge: state.roadEdge,
-    clearRequired: state.demand.active && state.demand.active.apartment && state.noGroundAccess ? 2.7 : 2.3,
-    stallRules: currentStallRules(),
-    spansX: parseSpans(state.spansX).values,
-    spansY: parseSpans(state.spansY).values,
-    trimDeadEnds: state.trimDeadEnds,
-    floorHeight: state.floorHeight,
-    floorHeights: state.floorHeights && state.floorHeights.length ? state.floorHeights.slice() : null,
-    // 경사로 완화구간 기준(별표 1)은 법정 주차대수로 판단한다
-    legalStalls: calculateDemand(state.demand, null, state.columnSpacing).legalStalls,
+    rampForm: state.rampForm || "auto",
+    lowerRampForm: state.lowerRampForm || "auto",
+    lowerRampMode: "same",
+    lowerRampOverrides: { ...(state.lowerRampOverrides || {}) },
+    legalStalls: rules.legalStalls,
+    stallRules: rules,
+  };
+  // 비사각형 다각형만 밖 막힘 영역 추가 (사각형은 기존과 동일)
+  let blocks = [];
+  if (polygon && polygon.length >= 3 && !isRectangularPlate(polygon, width, depth)) {
+    blocks = outsideBlockRects(polygon, 2);
+  }
+  if (state.siteType === "complex" && state.buildings.length) {
+    plate.buildings = state.buildings;
+    blocks = blocks.concat(towerBlockRects(state.buildings, state.cores, plate));
+  }
+  if (blocks.length) plate.blockRects = blocks;
+  return plate;
+}
+
+export function setParkPolygon(poly, { silent = false } = {}) {
+  const norm = normalizePolygon(poly);
+  if (!norm) {
+    state.parkPolygon = null;
+    state.platePolyError = "다각형이 비어 있습니다.";
+    if (!silent) emit();
+    return false;
+  }
+  const errs = validatePolygon(norm);
+  state.platePolyError = errs.join(" ");
+  if (errs.length) {
+    state.parkPolygon = norm; // 편집 중 표시는 유지
+    if (!silent) emit();
+    return false;
+  }
+  const dims = plateDimsFromPolygon(norm);
+  state.parkPolygon = dims.polygon;
+  state.parkWidth = dims.width;
+  state.parkDepth = dims.depth;
+  if (!silent) emit();
+  return true;
+}
+
+export function clearParkPolygon() {
+  state.parkPolygon = null;
+  state.platePolyError = "";
+  state.plateShapeMode = "rect";
+  emit();
+}
+
+/** "4, 5, 6" → 숫자 배열. 비우면 null(기존 단일 간격). 3~15m 밖이면 error */
+export function parseSpans(text) {
+  const raw = String(text ?? "").trim();
+  if (!raw) return { values: null, error: null };
+  const parts = raw.split(/[,，\s]+/).filter(Boolean);
+  const values = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    const n = Number(part);
+    if (!Number.isFinite(n)) return { values: null, error: `"${part}"는 숫자가 아닙니다` };
+    // 첫 간격은 벽에서 띄운 거리(캔틸레버)로 1~6m도 허용 — 뒤에 반복 간격이 있을 때만
+    if (i === 0 && parts.length > 1 && n >= 1 && n <= 6) { values.push(n); continue; }
+    if (n < 3 || n > 15) return { values: null, error: `${n}m는 3~15m 범위 밖입니다` };
+    values.push(n);
+  }
+  return { values, error: null };
+}
+
+export function currentStallRules() {
+  const demand = demandResult();
+  const base = { ...(state.stallRules || {}) };
+  const legalStalls = demand.legalStalls || 0;
+  const ecoAuto = Boolean(demand.ecoAuto);
+  return {
+    ...base,
+    legalStalls,
+    ecoAuto,
+    ecoBasis: demand.ecoBasis || "",
+    disabledRate: Number(base.disabledRate) || 0.04,
+    ecoRate: Number(base.ecoRate) || 0.05,
+    parallel: base.parallel !== false,
   };
 }
 
-/**
- * "8.1, 8.4, 9" → { values: [8.1, 8.4, 9], error: "" }. 비어 있으면 values null(기둥 간격 하나 사용).
- * 각 값은 3~15m. 잘못되면 values null과 error 문구.
- */
-export function parseSpans(text) {
-  const raw = String(text || "").trim();
-  if (!raw) return { values: null, error: "" };
-  const values = [];
-  for (const part of raw.split(/[,\s]+/).filter(Boolean)) {
-    const value = Number(part);
-    if (!Number.isFinite(value)) return { values: null, error: `숫자가 아닌 값 "${part}"` };
-    if (value < 3 || value > 15) return { values: null, error: `${part}m는 3~15m 범위 밖` };
-    values.push(value);
+export function updateSiteMargins(all, partial) {
+  if (all != null && Number.isFinite(Number(all))) {
+    state.siteMargin = Math.max(0, Number(all));
   }
-  return { values, error: "" };
+  if (partial && typeof partial === "object") {
+    state.siteMargins = { ...(state.siteMargins || {}), ...partial };
+  }
+  syncPlateMeta();
+  // (2026-12-01) 외부 출입 램프 시작점은 이격선에서 → 이격이 바뀌면 램프를 다시 맞춤
+  if (state.rampPlacement === "external" && (state.ramps || []).length) {
+    state.ramps = state.ramps.map((r) => { const n = { ...r }; fitExternalRampForm(n); return n; });
+  }
+  emit();
 }
 
-/** 화면 설정 + 법정 필요 대수·세대수 → 배치 엔진에 넘길 구획 규칙 */
-export function currentStallRules() {
-  const demand = calculateDemand(state.demand, null, state.columnSpacing);
-  return { ...state.stallRules, legalStalls: demand.legalStalls, ecoAuto: demand.ecoAuto, ecoBasis: demand.ecoBasis };
+/** 이격·램프 형태 등 UI 상태를 plate에 동기화(도면 점선·재배치에 필요). */
+export function syncPlateMeta() {
+  if (!state.plate) return;
+  state.plate = {
+    ...state.plate,
+    siteMargin: round1(state.siteMargin),
+    siteMargins: { ...(state.siteMargins || {}) },
+    rampForm: state.rampForm || "auto",
+    lowerRampForm: state.lowerRampForm || "auto",
+    lowerRampMode: "same",
+    lowerRampOverrides: { ...(state.lowerRampOverrides || {}) },
+    roadEdge: state.roadEdge || "w",
+    rampPos: state.rampPos || "auto",
+    pruneFragments: state.pruneFragments !== false,
+    gridOnly: state.gridOnly !== false,
+    removedCols: (state.removedCols || []).slice(),
+  };
+}
+
+/** 법정 구획 부족을 전체 층(층당 × 층수) 기준으로 계산. 예: ["확장형 20/27 (층당 4/6)"] */
+export function totalStallShortages(metrics) {
+  const per = metrics && metrics.stallTypes;
+  if (!per || !per.total) return [];
+  const required = demandResult().legalStalls || 0;
+  const floors = Math.max(1, basementCount(required, per.total) || 1);
+  const total = per.total * floors;
+  const t = stallRuleTargets({ ...currentStallRules(), placedStalls: total });
+  const pt = metrics.stallTargets || {};
+  const out = [];
+  const chk = (key, label) => {
+    const have = (per[key] || 0) * floors;
+    const need = t[key] || 0;
+    if (need > have) out.push(`${label} ${have}/${need}${floors > 1 ? ` (층당 ${per[key] || 0}/${pt[key] ?? "?"})` : ""}`);
+  };
+  chk("disabled", "장애인전용");
+  chk("extended", "확장형");
+  chk("eco", "친환경차");
+  return out;
+}
+
+export function issueGroups() {
+  const errors = [];
+  const warnings = [];
+  let hasColumnIssue = false;
+  let hasNetworkIssue = false;
+  let stallTypeDone = false;
+  for (const issue of state.issues || []) {
+    // 법정 구획(장애인·확장형·친환경)은 층당이 아니라 전체 층 기준으로 다시 판단해 한 줄로
+    if (issue.type === "stallType") {
+      if (!stallTypeDone) {
+        stallTypeDone = true;
+        const tot = totalStallShortages(state.metrics);
+        if (tot.length) errors.push(`법정 구획 부족(전체 층): ${tot.join(" · ")}`);
+      }
+      continue;
+    }
+    const label = issue.label || issue.message || String(issue.type || issue);
+    // 대지·겹침·안내: 3D 보기는 가능 — 경고로만 표시
+    if (
+      issue.type === "notice"
+      || issue.type === "warn"
+      || issue.type === "roadless"
+      || issue.type === "site"
+      || issue.type === "overlap"
+      || issue.type === "slope"
+    ) {
+      warnings.push(label);
+      continue;
+    }
+    if (issue.type === "column") hasColumnIssue = true;
+    // 동선·램프·출입 이슈는 3D를 막지 않음 — 경고로만
+    if (issue.type === "opening" || issue.type === "ramp" || issue.type === "network" || issue.type === "road") {
+      hasNetworkIssue = true;
+      warnings.push(label);
+      continue;
+    }
+    errors.push(label);
+  }
+  // metrics.columnHits는 이미 type:"column" 이슈로 들어가므로 중복 문구를 넣지 않는다.
+  if (!hasColumnIssue && state.metrics && state.metrics.columnHits > 0) {
+    warnings.push(`기둥이 주차칸과 ${state.metrics.columnHits}곳 겹칩니다.`);
+  }
+  // 동선 끊김은 3D 보기를 막지 않고 경고로 둔다(readyFor3d는 칸·램프·코어만 본다).
+  if (hasNetworkIssue || (state.metrics && state.metrics.connected === false)) {
+    warnings.push("차로가 하나로 이어지지 않거나 배치에 주의가 필요합니다.");
+  }
+  if (state.noLoopVariant) warnings.push("막다른 차로가 없는 배치안을 찾지 못해 가장 나은 안을 보여줘요 — 램프·코어 위치나 기둥 격자를 바꿔 보세요.");
+  if (state.coreNoLoop) warnings.push("막다른 차로 없이 배치되는 코어 자리를 찾지 못했어요 — 램프 위치나 기둥 격자를 바꿔 보세요.");
+  if (state.metrics && state.metrics.deadEnds > 0) warnings.push(`막다른 차로가 ${state.metrics.deadEnds}곳 있어요.`);
+  return { errors, warnings };
+}
+
+export function rampFallback(plate) {
+  // 도로변 내부 램프가 전부 불가일 때 옆 변 끝 후보(원본 휴리스틱의 축소판)
+  if (!plate) return null;
+  const edge = plate.roadEdge || state.roadEdge || "w";
+  const side = edge === "n" || edge === "s" ? "w" : "s";
+  return { edge: side, t: 8, note: "도로 쪽 끝" };
+}
+
+export function autoPlaceCore() {
+  if (!state.plate) return;
+  const core = defaultCore(state.plate);
+  state.cores = [clampCore(core, state.plate)];
+  state.coreIndex = 0;
+  syncCore();
+  state.coreAuto = true;
+  state.coreSet = false;   // 자동 자리: 추천 때 엔진이 다듬어도 됨
+  rebuildLayout();
+  emit();
 }
 
 function syncCore() {
@@ -165,14 +425,62 @@ function syncCore() {
   if (state.core && state.coreIndex >= state.cores.length) state.coreIndex = 0;
 }
 
+/**
+ * 램프에 모듈 사슬이 없으면 migrateLegacy로 채운다. 원래 값은 ramp.legacy에 남긴다.
+ * 사슬이 바뀌면 analyzeOnPlate로 edge/t/placement를 맞춘다.
+ */
+export function ensureModules(ramp, plate) {
+  if (!ramp || !plate) return ramp;
+  const legal = Number(plate.legalStalls) || Number(plate.stallRules?.legalStalls) || 0;
+  const floors = Math.max(1, basementCount(
+    Number(state.demand?.required) || legal || 0,
+    Math.max(1, Number(state.metrics?.stalls) || 50),
+  ));
+  let next = ramp;
+  // (2026-11-29) 외부 회전형(U자 90·직선·90, 180° 나선, 외곽 회전)은 모듈 사슬로 못 바꾼다 — 바꾸면 내부 직선+회전으로
+  // 뭉개져 외부 램프가 사라졌다. 옛 형태 그대로 엔진에 넘긴다(엔진이 rampShape로 처리).
+  const form = ramp.form || state.rampForm;
+  if ((ramp.placement || state.rampPlacement) === "external" && ["outer9090", "outer180", "spiral"].includes(form)
+    && (!Array.isArray(ramp.modules) || !ramp.modules.length)) {
+    const { modules, x, y, heading, ...rest } = ramp;
+    return { ...rest, placement: "external", form };
+  }
+  if (!Array.isArray(ramp.modules) || !ramp.modules.length) {
+    let shape = null;
+    try { shape = rampShape(ramp, plate); } catch (e) { shape = null; }
+    next = migrateLegacy(ramp, plate, shape);
+    if (!next.levels) next.levels = floors;
+  }
+  const { ramp: synced } = applyPlateMeta(next, plate, { legalStalls: legal });
+  return synced;
+}
+
+/** 사슬이 legacy를 다시 migrate한 결과와 같으면 true → 엔진·3D는 예전 경로 사용. */
+export function isLegacyEquivalent(ramp, plate) {
+  if (!ramp?.legacy || !plate) return false;
+  let shape = null;
+  try { shape = rampShape(ramp.legacy, plate); } catch (e) { shape = null; }
+  return modulesLegacyEq(ramp, plate, shape);
+}
+
+function ensureStateRamps() {
+  if (!state.plate || !state.ramps?.length) return;
+  state.ramps = state.ramps.map((r) => ensureModules(r, state.plate));
+}
+
+export function stallKey(st) {
+  return `${Math.round((st.x + st.w / 2) * 10) / 10},${Math.round((st.y + st.d / 2) * 10) / 10}`;
+}
 function adopt(result, keepObjects) {
-  state.stalls = result.stalls;
+  state.allStalls = result.stalls || [];
+  const rm = new Set(state.removedStalls || []);
+  state.stalls = rm.size ? state.allStalls.filter((st) => !rm.has(stallKey(st))) : state.allStalls;
   state.aisles = result.aisles;
+  state.walkways = result.walkways || [];
   state.columns = result.columns;
   state.drives = result.drives;
   state.route = result.route;
-  // 자동 생성(배치안 적용)에서는 코어가 자동으로 밀린 건 알릴 필요 없음 — 사용자가 끌어 옮긴 경우(rebuildLayout)만 알림
-  state.issues = keepObjects ? result.issues : result.issues.filter((issue) => issue.type !== "notice");
+  state.issues = result.issues || [];
   state.columnConflicts = result.columnConflicts || [];
   state.clearance = result.clearance || null;
   state.metrics = result.metrics;
@@ -186,249 +494,837 @@ function adopt(result, keepObjects) {
   if (!keepObjects) {
     state.cores = result.cores;
     state.openings = result.openings;
-    state.ramps = result.ramps;
+    state.ramps = (result.ramps || []).map((r) => ensureModules(r, result.plate || state.plate));
     state.coreIndex = Math.min(state.coreIndex, Math.max(0, state.cores.length - 1));
     syncCore();
   }
+  appendTransferNotes();
 }
 
-export function refreshVariants(lockRamp = false, quick = false) {
+function appendTransferNotes() {
+  if (state.siteType !== "complex" || !state.buildings.length) return;
+  const notes = towerTransferNotes(state.buildings, state.cores, state.columns);
+  notes.forEach((note) => {
+    state.issues.push({ type: "notice", label: note.label });
+  });
+}
+
+export function refreshVariants(quick = false) {
   if (!state.plate) return;
+  ensureStateRamps();
   state.variants = generateVariants({
-    lockRamp,
-    noRampAlt: quick,
-    options: state.variantOptions,
     plate: state.plate,
     cores: state.cores,
-    openings: state.openings,
+    openings: alignedOpenings(),
     ramps: state.ramps,
     rampPlacement: state.rampPlacement,
     entranceMode: state.entranceMode,
     circulation: state.circulation,
+    quick: Boolean(quick),
+    // 사용자가 찍은 램프 시작점은 엔진이 옮기지 않음
+    lockRamp: Boolean(state.rampStartSet),
+    lockCores: Boolean(state.coreSet),
+    onlySpecs: state.onlySpecs || null,
   });
+  // (2026-12-01) 기둥·코어 고정: 막다른 차로 없는 안만 추천. 최선 1안 + 차로 방향이 다른 안 1개만(대수만 다른 비슷한 안은 뺌)
+  if (state.gridOnly !== false && (state.variants || []).length > 1) {
+    const all = state.variants.slice();
+    const fixedOnes = all.filter((v) => v.spec && v.spec.fixedGrid);
+    const base0 = fixedOnes.length ? fixedOnes : all;   // 고정 엔진 안이 있으면 그것만(예전 엔진 안은 기둥이 불규칙)
+    const ok = base0.filter((v) => v.metrics && v.metrics.valid && !(v.metrics.deadEnds > 0));
+    const pool = (ok.length ? ok : base0).slice().sort((a, b) => (b.metrics.stalls || 0) - (a.metrics.stalls || 0) || (Number(a.metrics.voidArea) || 0) - (Number(b.metrics.voidArea) || 0));
+    const axisOf = (v) => (v.spec && v.spec.axis) || (v.metrics && v.metrics.axis) || "";
+    const first = pool[0];
+    const second = pool.find((v) => v !== first && axisOf(v) && axisOf(v) !== axisOf(first));
+    state.variants = [first, second].filter(Boolean).map((v, i) => ({ ...v, recommended: i === 0 }));
+    state.noLoopVariant = !ok.length;
+  } else state.noLoopVariant = false;
 }
 
 export function applyVariant(index) {
   const variant = state.variants[index];
   if (!variant) return;
   state.variantIndex = index;
+  state.removedStalls = [];
+  // 기둥 간격 자동으로 고른 안이면 그 격자를 상태에도 반영(이후 평면·도면·3D가 같은 격자)
+  if (variant.grid) {
+    state.spansX = variant.grid.sx.join(", ");
+    state.spansY = variant.grid.sy.join(", ");
+    state.plate = { ...state.plate, spansX: variant.grid.sx.slice(), spansY: variant.grid.sy.slice() };
+  }
   adopt(variant, false);
   emit();
 }
 
-export function rebuildLayout() {
+/**
+ * 램프·코어 위치를 유지한 채 배치안을 다시 돌려 최적 주차 배치를 고른다.
+ * (베이 방향·packFrom 등 variantSpecs를 모두 비교)
+ * @param {{ refresh?: boolean }} [opts] refresh=false면 후보 목록(generateVariants)을 다시 돌리지 않는다.
+ */
+export function optimizeLayout({ refresh = true } = {}) {
   if (!state.plate) return;
-  const result = layoutParking({
+  syncPlateMeta();
+  if (state.siteType === "complex" && state.buildings.length) {
+    state.plate = {
+      ...state.plate,
+      buildings: state.buildings,
+      blockRects: towerBlockRects(state.buildings, state.cores, state.plate),
+    };
+  }
+  // 램프 form을 현재 설정에 맞춤
+  state.ramps = (state.ramps || []).map((r) => ({
+    ...r,
+    placement: state.rampPlacement,
+    form: state.rampForm || r.form || "auto",
+  }));
+  const best = bestLayoutFor({
     plate: state.plate,
     cores: state.cores,
-    openings: state.openings,
+    openings: alignedOpenings(),
     ramps: state.ramps,
     rampPlacement: state.rampPlacement,
     entranceMode: state.entranceMode,
     circulation: state.circulation,
     lockRamp: true,
-    spec: state.spec || {
-      axis: "x",
-      dir: state.circulation === "cw" ? "cw" : "ccw",
-      packFrom: "start",
-      bayMode: "max",
-      rampShift: 0,
-      rampPlacement: state.rampPlacement,
-      entranceMode: "follow",
-    },
+    lockCores: Boolean(state.coreSet),
+    noCoreRescue: true,
+    spec: state.spec && state.spec.engine === "loopFirst" ? state.spec : undefined,
   });
-  adopt(result, true);
-  // 레이아웃이 코어를 램프 밖으로 밀었으면 화면의 코어도 같은 자리로(3D와 평면이 어긋나지 않게).
-  (result.cores || []).forEach((fixed, i) => {
-    if (state.cores[i]) { state.cores[i].x = fixed.x; state.cores[i].y = fixed.y; state.cores[i].doorFace = fixed.doorFace; }
-  });
-  syncCore();
-  // 레이아웃이 램프 위치·폭을 보정했으면(벽에 붙이기, 곡선 6.5m) 화면의 램프도 맞춘다.
-  (result.ramps || []).forEach((fixed) => {
-    const mine = state.ramps.find((ramp) => ramp.id === fixed.id);
-    if (mine) { mine.t = fixed.t; mine.width = fixed.width; }
-  });
-  state.openings = result.openings;
+  if (best) {
+    adopt(best, true);
+    state.spec = best.spec || state.spec;
+  }
+  // UI 후보 목록도 갱신(램프 형태만 바꿀 때는 생략해 응답을 빠르게)
+  if (refresh) {
+    refreshVariants();
+    // (2026-11-30) 후보 중 추천안이 지금 평면보다 낫고(같은 잣대) 램프 자리가 같으면 추천안을 바로 보여줌
+    const ri = (state.variants || []).findIndex((v) => v.recommended);
+    const rec = ri >= 0 ? state.variants[ri] : null;
+    const eff = (r) => {
+      if (!r || !r.metrics) return -1e9;
+      const m = r.metrics;
+      const gf = r.gridFirst || (r.spec && r.spec.engine === "gridFirst");
+      return (m.valid ? 1e5 : 0) + (m.valid && gf && state.gridOnly !== false ? 5e4 : 0) + (m.stalls || 0) * (gf ? 1.1 : 1) - (m.unsupported || 0) / 25 - (m.voidArea || 0) / 40;
+    };
+    const sameRamp = (a, b) => {
+      const ra = (a && a.ramps) || []; const rb = (b && b.ramps) || [];
+      return ra.length === rb.length && ra.every((r, i) => r.edge === rb[i].edge && Math.abs((r.t || 0) - (rb[i].t || 0)) < 0.05);
+    };
+    if (rec && best && eff(rec) > eff(best) + 1e-6 && sameRamp(rec, best)) applyVariant(ri);
+  }
 }
 
-// 도로변에 내부 램프가 어느 위치에도 안 들어가면(예: 긴 변이 도로인데 깊이가 짧음) 옆 변의 도로 쪽 끝으로 옮긴다.
-export function rampFallback(plate = state.plate) {
-  if (state.rampPlacement !== "internal" || !plate || state.rampStart) return null;
-  const road = state.roadEdge || "w";
-  const check = (edge, positions, stop) => {
-    try { return rampPositionCheck({ ...plate, roadEdge: edge }, state.rampPlacement, state.floorHeight, positions, stop); } catch (error) { return {}; }
-  };
-  // 고른 자리부터 보고, 하나라도 들어가면 바로 끝(세 자리를 다 짜 보지 않음 — 속도용)
-  const first = ["start", "mid", "end"].includes(state.rampPos) ? state.rampPos : "start";
-  const order = [first].concat(["start", "mid", "end"].filter((p) => p !== first));
-  const here = check(road, order, true);
-  if (!here[first]) return null;   // 고른 자리에 들어감
-  const okHere = order.find((pos) => pos in here && !here[pos]);
-  // 고른 자리만 안 되면 같은 도로변의 들어가는 자리로(자동이 아닐 때 안내)
-  if (okHere) return state.rampPos === "auto" ? null : { edge: road, pos: okHere, reason: here[first], sameEdge: true, from: first };
-  const options = {
-    s: [["w", "start"], ["e", "start"]],
-    n: [["w", "end"], ["e", "end"]],
-    w: [["s", "start"], ["n", "start"]],
-    e: [["s", "end"], ["n", "end"]],
-  }[road];
-  for (const [edge, pos] of options) {
-    const c = check(edge, [pos], false);
-    if (!c[pos]) return { edge, pos, reason: here.mid || here.start };
+/** 셸에서도 코어 내부(승강기·계단) 미리보기를 붙인다. */
+function attachCoreInteriorsPreview() {
+  const aisles = state.aisles || [];
+  const blocks = state.plate?.blockRects || [];
+  state.cores = (state.cores || []).map((core) => {
+    const doorSide = pickCoreDoorSide(core, aisles, blocks);
+    const interior = core.kind === "stair"
+      ? stairCoreInterior(core, doorSide)
+      : coreInterior(core, doorSide);
+    return { ...core, doorSide, interior };
+  });
+}
+
+/** 셸 단계에서 코어가 램프 점유·동선을 막지 않게 밀어, 사면 차로 자리를 남긴다. */
+function clearCoresFromRamps() {
+  if (!state.plate || !(state.ramps && state.ramps.length) || !(state.cores && state.cores.length)) return;
+  const buildings = state.siteType === "complex" ? state.buildings : null;
+  state.cores = nudgeCoresClearOfRamps(state.cores, state.ramps, state.plate, buildings, { free: true, keepGrid: state.coreSnap !== false && state.siteType !== "complex" });
+  if (state.siteType === "complex" && state.buildings.length) {
+    const stairs = state.cores.filter((c) => c.kind === "stair");
+    const spaced = spaceCoresForTowers(state.cores, state.buildings, state.plate);
+    state.cores = spaced.filter((c) => (c.kind || "building") !== "stair").concat(stairs);
+    state.cores = nudgeCoresClearOfRamps(state.cores, state.ramps, state.plate, state.buildings, { free: true });
+    state.plate.blockRects = towerBlockRects(state.buildings, state.cores, state.plate);
   }
-  return null;
+  attachCoreInteriorsPreview();
+  syncCore();
+}
+
+export function rebuildLayout() {
+  // 5·6 셸(주차 미생성)에서는 배치는 돌리지 않고, 코어·램프 겹침만 정리
+  if (!(state.stalls && state.stalls.length) && !(state.variants && state.variants.length)) {
+    clearCoresFromRamps();
+    return;
+  }
+  // 추천을 한 번 돌린 뒤 코어 단계로 돌아와 끌 때도 램프 면에 붙이고 겹침 정리(전엔 이 경우 안 붙었음)
+  clearCoresFromRamps();
+  // 호환: 단일 배치 대신 최적 재탐색
+  optimizeLayout();
 }
 
 function seedAccess() {
-  // 사용자가 외곽 그리기에서 램프 시작점을 직접 찍었으면 그 자리 그대로(엔진이 옮기지 않음)
-  if (state.rampStart) {
-    const rs = state.rampStart;
-    state.accessNote = null;
-    state.roadEdge = rs.edge;
-    const keepId = state.ramps.length ? state.ramps[0].id : state.nextId++;
-    state.ramps = [{
-      id: keepId,
-      edge: rs.edge,
-      t: rs.t,
-      pos: null,
-      offset: rs.offset == null ? undefined : rs.offset,
-      fixed: true,
-      width: state.rampWidth,
-      length: defaultRampLength(state.plate, rs.edge),   // 길이는 층고·법정 경사로 자동
-      placement: state.rampPlacement,
-    }];
-    return;
-  }
-  // 램프는 조건 단계에서 고른 도로 접한 변의 가운데에서 시작한다(배치안이 그 변 안에서 위치를 다듬음).
-  // 도로변에 안 들어가면 옆 변의 도로 쪽 끝(rampFallback).
-  const fallback = rampFallback();
-  state.accessNote = fallback && fallback.sameEdge
-    ? `고른 램프 자리(${POS_NAME[fallback.from]})에는 램프가 들어가지 않아(${fallback.reason}) 같은 도로변 ${POS_NAME[fallback.pos]}에 두었습니다.`
-    : fallback
-    ? `${EDGE_NAME[state.roadEdge]}(도로변)은 ${fallback.reason || "길이 부족"}로 내부 램프가 들어가지 않아, ${EDGE_NAME[fallback.edge]} 변의 도로 쪽 끝에 램프를 두었습니다.`
-    : null;
-  const edge = fallback ? fallback.edge : (state.roadEdge || "w");
+  const edge = state.roadEdge || "w";
   const along = edge === "n" || edge === "s" ? state.plate.width : state.plate.depth;
-  if (state.ramps.length && state.ramps[0].edge !== edge) state.ramps = [];
-  const pos = fallback ? fallback.pos : (state.rampPos === "auto" ? "start" : state.rampPos);
+  const pos = state.rampPos && state.rampPos !== "auto" ? state.rampPos : undefined;
   if (!state.ramps.length) {
     state.ramps = [{
       id: state.nextId++,
       edge,
       t: round1(along / 2),
-      pos,
       width: state.rampWidth,
       length: defaultRampLength(state.plate, edge),
       placement: state.rampPlacement,
+      form: state.rampForm || "auto",
+      ...(pos ? { pos } : {}),
     }];
+    fitExternalRampForm(state.ramps[0]);
   } else {
-    state.ramps = state.ramps.map((ramp) => ({ ...ramp, pos, placement: state.rampPlacement }));
-  }
-}
-const EDGE_NAME = { n: "북측", s: "남측", e: "동측", w: "서측" };
-const POS_NAME = { start: "처음 쪽 끝", mid: "가운데", end: "반대쪽 끝" };
-
-
-// 코어 자리 자동 탐색: 기둥 격자 칸을 모두 돌려 보고, 지금 자리보다 추천안 대수가 많으면 옮긴다.
-function searchCore() {
-  state.coreSearch = null;
-  if (state.coreAuto && state.cores.length === 1 && state.cores[0].grid !== false) {
-    const pos = state.ramps[0]?.pos || null;
-    const found = searchPlacement({
-      plate: state.plate,
-      cores: state.cores,
-      openings: state.openings,
-      ramps: state.ramps,
-      rampPlacement: state.rampPlacement,
-      entranceMode: state.entranceMode,
-    }, pos ? [pos] : null);
-    if (found && found.cores && found.cores[0]) {
-      const recOf = (list) => list.find((v) => v.recommended) || list[0];
-      const valueOf = (v) => (v ? (v.metrics.valid ? 100000 : 0) + v.metrics.stalls : -1);
-      const before = recOf(state.variants);
-      const keep = { cores: state.cores, variants: state.variants };
-      state.cores = found.cores.map((core) => ({ ...core }));
-      refreshVariants();
-      const after = recOf(state.variants);
-      if (valueOf(after) > valueOf(before)) {
-        state.coreSearch = { before: before.metrics.stalls, after: after.metrics.stalls };
-      } else {
-        state.cores = keep.cores;
-        state.variants = keep.variants;
+    state.ramps = state.ramps.map((ramp) => {
+      const next = {
+        ...ramp,
+        edge: edge || ramp.edge,
+        placement: state.rampPlacement,
+        form: state.rampForm || ramp.form || "auto",
+      };
+      if (pos) next.pos = pos;
+      else delete next.pos;
+      fitExternalRampForm(next);
+      // edge/placement가 바뀌면 사슬을 legacy에서 다시 맞춤
+      if (next.modules && !(next.autoForm && next.modules.length) && (next.edge !== ramp.edge || next.placement !== ramp.placement)) {
+        delete next.modules;
+        delete next.x;
+        delete next.y;
+        delete next.heading;
+        delete next.legacy;
       }
-      syncCore();
+      return next;
+    });
+  }
+  if (state.plate) state.ramps = state.ramps.map((r) => ensureModules(r, state.plate));
+}
+
+function clearParkingGeometry() {
+  state.stalls = [];
+  state.aisles = [];
+  state.walkways = [];
+  state.columns = [];
+  state.drives = [];
+  state.route = null;
+  state.issues = [];
+  state.columnConflicts = [];
+  state.clearance = null;
+  state.metrics = null;
+  state.connected = false;
+  state.variants = [];
+  state.variantIndex = 0;
+  state.gridX = null;
+  state.gridY = null;
+  state.axis = null;
+  state.fixedAlong = null;
+  state.flexAlong = null;
+  state.spec = null;
+}
+
+/**
+ * 평면·코어·램프만 준비한다(주차 칸·후보는 만들지 않음).
+ * 5·6단계에서 사용자가 램프·코어를 지정할 때 쓴다.
+ * @param {{ replaceCores?: boolean }} [opts] replaceCores=false면 기존 코어 위치를 유지한다.
+ */
+export function preparePlateShell(opts = {}) {
+  const replaceCores = opts.replaceCores !== false;
+  const notes = [];
+  state.plate = plateFromState();
+  if (state.siteType === "complex") {
+    // 동 외곽(blockUnder)까지 넣으면 80×58로는 타워가 겹쳐 배치가 망가진다 → 동 수·타워에 맞게 키운다.
+    const n = Math.max(1, state.buildings.length || state.cores.filter((c) => (c.kind || "building") !== "stair").length || 3);
+    const tw = Math.max(DEFAULT_TOWER_W, ...state.buildings.map((b) => Number(b.tower?.w) || DEFAULT_TOWER_W));
+    const td = Math.max(DEFAULT_TOWER_D, ...state.buildings.map((b) => Number(b.tower?.d) || DEFAULT_TOWER_D));
+    const minW = n >= 3 ? Math.max(98, Math.ceil(tw * 2 + 40)) : n >= 2 ? Math.max(70, Math.ceil(tw + 40)) : 48;
+    const minD = n >= 3 ? Math.max(66, Math.ceil(td * 2 + 28)) : n >= 2 ? Math.max(54, Math.ceil(td + 36)) : 42;
+    if (state.parkWidth < minW || state.parkDepth < minD) {
+      state.parkWidth = Math.max(state.parkWidth, minW);
+      state.parkDepth = Math.max(state.parkDepth, minD);
+      state.plate = plateFromState();
+      notes.push(`단지형 동 ${n}개·동 외곽에 맞춰 평면을 ${state.parkWidth}×${state.parkDepth}m로 키웠습니다.`);
     }
   }
-}
-
-export function autoPlaceCore() {
-  if (!state.plate) return;
-  state.coreAuto = true;
-  refreshVariants();
-  searchCore();
-  state.coreAuto = false;   // 버튼으로 한 번만 찾음(다음 평면 만들기 때 또 돌지 않게)
-  state.coreFound = true;
-  const best = Math.max(0, state.variants.findIndex((variant) => variant.recommended));
-  applyVariant(best);
-}
-
-export function generatePlate() {
-  // 램프 시작점을 찍었으면 도로 접한 변은 그 벽(평면의 도로 쪽 처리도 같은 변으로)
-  if (state.rampStart) state.roadEdge = state.rampStart.edge;
-  state.plate = plateFromState();
-  // 램프 길이는 층고·법정 대수(완화구간)로 정한 최소 길이보다 짧으면 안 된다.
-  const autoLength = minStraightRampLength(state.floorHeight, rampTransitions({ legalStalls: state.plate.legalStalls }));
-  // 순서: 층고 → 법정 경사(직선 17%, 곡선 14%, 완화구간)로 램프 길이 고정 → 배치. 사용자가 길이를 바꾸지 않는다.
-  state.rampLength = autoLength;
-  state.ramps = state.ramps.map((ramp) => ({ ...ramp, length: autoLength }));
-  if (!state.cores.length && !state.noCore) state.cores = [defaultCore(state.plate)];
-  // 격자 맞춤 코어는 기둥 간격이 바뀌었어도 같은 칸 수로 다시 맞춘다.
-  state.cores = state.cores.map((core) => {
-    if (core.grid === false) return clampCore(core, state.plate);
-    const step = state.plate.spacing || 8.1;
-    const nx = core.nx || 1;
-    const ny = core.ny || 1;
-    const sized = { ...core, nx, ny, w: nx * step, d: ny * step, grid: true };
-    return clampCore(snapCore(clampCore(sized, state.plate), state.plate), state.plate);
+  const complexPlate = () => ({
+    ...state.plate,
+    expectTowerW: Math.max(DEFAULT_TOWER_W, ...state.buildings.map((b) => Number(b.tower?.w) || 0)),
+    expectTowerD: Math.max(DEFAULT_TOWER_D, ...state.buildings.map((b) => Number(b.tower?.d) || 0)),
   });
-  syncCore();
-  seedAccess();
-  state.referenceNotes = [];
-  const autoPos = state.rampPos === "auto" && !state.accessNote && !state.rampStart;
-  refreshVariants(false, autoPos);
-  if (autoPos) {
-    // 도로변 안에서 끝·가운데·끝을 모두 돌려 보고 추천안 대수가 가장 많은 위치를 쓴다.
-    const scoreOf = () => {
-      const v = state.variants.find((item) => item.recommended) || state.variants[0];
-      return v ? (v.metrics.valid ? 100000 : 0) + v.metrics.stalls : -1;
-    };
-    let bestPos = "start";
-    let bestScore = scoreOf();
-    let bestVariants = state.variants;
-    ["mid", "end"].forEach((pos) => {
-      state.ramps = state.ramps.map((ramp) => ({ ...ramp, pos }));
-      refreshVariants(false, true);
-      const score = scoreOf();
-      if (score > bestScore) { bestScore = score; bestPos = pos; bestVariants = state.variants; }
-    });
-    state.ramps = state.ramps.map((ramp) => ({ ...ramp, pos: bestPos }));
-    state.variants = bestVariants;
-    state.autoRampPos = bestPos;
-    void bestVariants;
-    refreshVariants();   // 고른 램프 자리로 램프 위치안까지 다시
-  } else {
-    state.autoRampPos = null;
+  if (replaceCores && state.siteType !== "complex") state.corePlaced = false;
+  if (!state.cores.length) {
+    if (state.siteType === "complex" && state.buildings.length) {
+      linkBuildingsToCores(defaultCores(complexPlate(), state.buildings.length));
+    } else {
+      state.cores = [defaultCore(state.plate)];
+    }
+  } else if (replaceCores && state.siteType === "complex" && state.buildings.length) {
+    // 평면 만들기 때 동 코어를 타워 footprint 간격으로 다시 고르게 둔다(계단 코어는 유지).
+    const stairs = state.cores.filter((c) => c.kind === "stair").map((c) => clampCore(c, state.plate));
+    linkBuildingsToCores(defaultCores(complexPlate(), state.buildings.length));
+    state.cores = state.cores.concat(stairs);
   }
-  searchCore();
-  const best = Math.max(0, state.variants.findIndex((variant) => variant.recommended));
+  state.cores = state.cores.map((core) => clampCore(core, state.plate));
+  if (state.siteType === "complex" && state.buildings.length) {
+    // 기존 코어가 타워끼리 겹치면 밀어 간격을 확보한 뒤 다시 clamp.
+    const stairs = state.cores.filter((c) => c.kind === "stair");
+    const spaced = spaceCoresForTowers(state.cores, state.buildings, state.plate);
+    state.cores = spaced.filter((c) => (c.kind || "building") !== "stair").concat(stairs);
+    // 타워 dx/dy를 현재 코어 크기에 맞게 재정렬(옛 30m 타워 잔존 방지).
+    state.buildings.forEach((b) => {
+      const core = state.cores.find((c) => c.buildingId === b.id && (c.kind || "building") !== "stair");
+      if (!core || !b.tower) return;
+      if (b.tower.w >= 28) {
+        b.tower = defaultTower(core.w, core.d, DEFAULT_TOWER_W, DEFAULT_TOWER_D);
+      } else {
+        b.tower.dx = -(b.tower.w - core.w) / 2;
+        b.tower.dy = -(b.tower.d - core.d) / 2;
+      }
+    });
+  }
+  syncCore();
+  if (state.siteType === "complex") {
+    state.plate.blockRects = towerBlockRects(state.buildings, state.cores, state.plate);
+    state.plate.buildings = state.buildings;
+    const rampNote = ensureComplexRampFits();
+    if (rampNote) notes.push(rampNote);
+  }
+  seedAccess();
+  // 램프 점유와 겹치는 코어를 밀어 동선이 막히지 않게 한다(면에 접하도록).
+  clearCoresFromRamps();
+  state.referenceNotes = notes;
   state.step = 2;
   state.revealStage = 6;
   state.tool = "core";
+  clearParkingGeometry();
+  emit();
+}
+
+/**
+ * 주차장 평면을 만든다.
+ * @param {{ recommend?: boolean }} [opts] recommend=false면 후보 목록 없이 초안만(램프·코어 편집용).
+ */
+export function generatePlate(opts = {}) {
+  preparePlateShell({ replaceCores: true });
+  // recommend=false: 단일 초안 배치(호환). 마법사는 5·6에 shell만, 7에서 recommendLayouts.
+  if (opts.recommend === false) {
+    optimizeLayout({ refresh: false });
+    if (!(state.stalls && state.stalls.length)) {
+      const one = layoutParking({
+        plate: state.plate,
+        cores: state.cores,
+        openings: alignedOpenings(),
+        ramps: state.ramps,
+        rampPlacement: state.rampPlacement,
+        entranceMode: state.entranceMode,
+        circulation: state.circulation,
+        lockRamp: true,
+        noCoreRescue: true,
+      });
+      if (one) adopt(one, true);
+    }
+    emit();
+    return;
+  }
+  refreshVariants();
+  const best = Math.max(0, state.variants.findIndex((variant) => variant.recommended));
   applyVariant(best);
+  // 마법사 슬라이드는 main.js가 유지한다(생성 후 램프 단계에 머묾).
+}
+
+/** 7단계: 램프·코어를 고정한 채 추천 후보를 다시 찾는다. */
+export function recommendLayouts() {
+  if (!state.plate) preparePlateShell();
+  else syncPlateMeta();
+  // 기둥 격자는 코어 단계에서 이미 골랐음 → 여기선 그 격자로 주차 배치만
+  refreshVariants();
+  const best = Math.max(0, state.variants.findIndex((variant) => variant.recommended));
+  applyVariant(best >= 0 ? best : 0);
+}
+
+// ── 기둥 간격 자동 ──
+// 칸 폭 방향: 2대 5.5 · 3대 8.1 · 4대 10.5 / 칸 깊이 방향: 칸 5.2 + 차로 절반 3 = 8.2
+const GRID_SPANS = [5.5, 8.1, 10.5];
+function spanText(seq) {
+  if (!seq || !seq.length) return "기본 8.1";
+  const counts = [];
+  seq.forEach((v) => {
+    const last = counts[counts.length - 1];
+    if (last && last.v === v) last.n += 1; else counts.push({ v, n: 1 });
+  });
+  return counts.map((c) => (c.n > 1 ? `${c.v}×${c.n}` : `${c.v}`)).join("·");
+}
+/** 간격 줄 → 실제 칸 길이들(마지막 자투리 합치기 포함, 엔진 gridLinesFrom과 같은 규칙) */
+function spansOver(seq, L, base = 8.1) {
+  const list = seq && seq.length ? seq : [base];
+  const lines = [0];
+  let cur = 0;
+  for (let i = 0; ; i += 1) {
+    cur += list[Math.min(i, list.length - 1)];
+    if (cur >= L - 0.2) break;
+    lines.push(cur);
+  }
+  const rest = L - lines[lines.length - 1];
+  if (rest > 0.2) { if (rest < 2.5 && lines.length > 1) lines[lines.length - 1] = L; else lines.push(L); }
+  const out = [];
+  for (let i = 1; i < lines.length; i += 1) out.push(lines[i] - lines[i - 1]);
+  return out;
+}
+/** 한 방향에 칸 폭 2.5m 칸이 몇 개 들어가는지 어림(기둥 0.5m + 여유 0.1m 빼고) */
+function slotEstimate(seq, L) {
+  return spansOver(seq, L).reduce((n, sp) => n + Math.max(0, Math.floor((sp - 0.6) / 2.5)), 0);
+}
+/** 한 방향 길이 L의 후보: 일정 간격 3개 + 섞은 간격(어림 칸 수 많은 순) */
+export function axisGridCandidates(L) {
+  // 간격은 항상 명시(빈 값이면 엔진이 배치마다 기둥 줄을 달리 잡아 코어와 어긋남)
+  // (2026-11-30) 기둥·코어 고정 모드: 실무 표준 격자만 — 칸 방향 8.1(3대), 차로 방향 8.0 모듈(칸 5+차로 6+칸 5 = 16 = 8×2, 벽에서 4.0)
+  if (state.gridOnly !== false) {
+    const base = [
+      { seq: [8.1], label: "8.1 반복 (칸 3대)", kind: "u" },
+      { seq: [4.3, 8.0], label: "8.0 모듈 (벽에서 4.3, 실무 도면 기준)", kind: "u" },
+      { seq: [8.0], label: "8.0 반복", kind: "u" },
+    ];
+    // 실무 모듈을 가운데 맞춤: 양쪽 벽 칸을 같게(벽 줄 주차 1줄 자리 3.5~6m) — 도면처럼 양 끝이 벽 줄
+    const sym = [];
+    [[8.0, 3.5, 6.5], [8.1, 2.5, 6.0]].forEach(([sp, lo, hi]) => {
+      for (let k = Math.floor(L / sp); k >= 1; k -= 1) {
+        const o = Math.round(((L - k * sp) / 2) * 10) / 10;
+        if (o > hi) break;
+        if (o < lo) continue;
+        sym.push({ seq: [o, sp], label: `${sp} 모듈 (양쪽 벽 ${o})`, kind: "m", slots: slotEstimate([o, sp], L) });
+        break;
+      }
+    });
+    return base.concat(sym);
+  }
+  const uni = [{ seq: [8.1], label: "8.1 반복", kind: "u" }, { seq: [10.5], label: "10.5 반복", kind: "u" }, { seq: [8.2], label: "8.2 반복", kind: "u" }];
+  const mixes = [];
+  for (let a = 0; a <= 3; a += 1) {
+    for (let d = 0; d <= 5; d += 1) {
+      for (let b = 0; b <= 10; b += 1) {
+        const S = a * GRID_SPANS[0] + b * GRID_SPANS[1] + d * GRID_SPANS[2];
+        if (S <= 0 || S > L - 0.2 || L - S > 1.6 || a + d === 0) continue;
+        const mid = Array(b).fill(GRID_SPANS[1]);
+        const odd = Array(d).fill(GRID_SPANS[2]).concat(Array(a).fill(GRID_SPANS[0]));
+        [mid.concat(odd), odd.slice().reverse().concat(mid)].forEach((seq, k) => {
+          if (k === 1 && !b) return;
+          mixes.push({ seq, label: spanText(seq), kind: "m", slots: slotEstimate(seq, L), odd: a + d, rest: L - S });
+        });
+      }
+    }
+  }
+  mixes.sort((p, q) => q.slots - p.slots || p.odd - q.odd || p.rest - q.rest);
+  const seen = new Set();
+  const top = [];
+  for (const m of mixes) {
+    if (seen.has(m.label)) continue;
+    seen.add(m.label);
+    top.push(m);
+    if (top.length >= 5) break;
+  }
+  return uni.concat(top);
+}
+/**
+ * 벽에서 띄운 일정 간격: 첫·끝 기둥 줄을 벽에서 o만큼 안쪽으로(그 사이는 외벽·캔틸레버로 받음, 6m 이하).
+ * 기둥 줄이 평면 가운데에 오게 양쪽 띄움을 같게 한다.
+ */
+export function centeredGrid(s, L) {
+  // L: 기둥 격자를 까는 안쪽 길이(벽 두께 뺀 길이). 끝 띄움이 2.5m 미만이면 마지막 줄이 벽으로 합쳐지므로 2.5m 이상만
+  if (!(s > 0) || !(L > s)) return null;
+  for (let k = Math.floor(L / s); k >= 1; k -= 1) {
+    const o = Math.round(((L - k * s) / 2) * 10) / 10;
+    if (o > 6) break;          // 캔틸레버 6m 넘으면 안 됨
+    if (o < 2.5) continue;
+    return { seq: [o, s], label: `${s} 반복 (벽에서 ${o}m 띄움)` };
+  }
+  return null;
+}
+
+/** 돌려 볼 가로×세로 조합(어림으로 미리 걸러냄) */
+export function gridCombos(plate = state.plate) {
+  const xs = axisGridCandidates(plate.width);
+  const ys = axisGridCandidates(plate.depth);
+  const out = [];
+  xs.forEach((cx, i) => ys.forEach((cy, j) => {
+    // 섞음×섞음은 각 방향 상위 2개끼리만
+    if (cx.kind === "m" && cy.kind === "m" && (i > 4 || j > 4)) return;
+    out.push({ cx: { seq: cx.seq, label: cx.label }, cy: { seq: cy.seq, label: cy.label } });
+  }));
+  return out;
+}
+let gridBasePlate = null;
+function plateWithSpans(sx, sy) {
+  return { ...(gridBasePlate || state.plate), spansX: sx.slice(), spansY: sy.slice() };
+}
+function bestValid(variants) {
+  let best = null;
+  (variants || []).forEach((v) => {
+    const m = v.metrics || {};
+    const score = (m.valid ? 100000 : 0) + (m.stalls || 0) * 100 - (Number(m.areaPerStall) || 99);
+    if (!best || score > best.score) best = { v, score };
+  });
+  return best;
+}
+/** 코어 없이 짠 배치에서 차로 경계선(코어를 줄에 맞춰 놓을 기준선) — 작업자에서 부름 */
+export function bandEdgesNoCore() {
+  const keep = state.cores;   // 이미 놓은 코어는 그대로(새 코어만 빼고 짬)
+  state.coreSet = true;
+  const xs = new Set(); const ys = new Set();
+  try {
+    refreshVariants(true);
+    (state.variants || []).filter((v) => v.metrics && v.metrics.stalls > 0)
+      .sort((p, q) => q.metrics.stalls - p.metrics.stalls).slice(0, 2)
+      .forEach((v) => (v.aisles || []).forEach((a) => {
+        if (a.w >= a.d) { ys.add(Math.round(a.y * 10) / 10); ys.add(Math.round((a.y + a.d) * 10) / 10); }
+        if (a.d >= a.w) { xs.add(Math.round(a.x * 10) / 10); xs.add(Math.round((a.x + a.w) * 10) / 10); }
+      }));
+  } catch (e) { /* 없음 */ }
+  state.cores = keep;
+  state.gridResults = [{ xs: [...xs], ys: [...ys] }];
+}
+/** 새 코어 후보 자리들을 빠르게 계산해 점수(작업자 여러 개가 나눠서 부름). state.cores = 이미 놓은 코어들 */
+export function scoreCoreSpots(cands, full = false, lite = false) {
+  const others = (state.cores || []).slice();
+  state.onlySpecs = lite ? [0, 1] : null;   // 가볍게: 방향마다 한 안씩만
+  const out = [];
+  (cands || []).forEach((c) => {
+    state.cores = others.concat([{ ...c, kind: "building", grid: true }]);
+    state.coreSet = true;
+    try {
+      refreshVariants(!full);
+      const b = bestValid(state.variants);
+      if (b) out.push({ x: c.x, y: c.y, score: b.score, stalls: b.v.metrics.stalls || 0, valid: Boolean(b.v.metrics.valid) });
+    } catch (e) { /* 이 자리는 건너뜀 */ }
+  });
+  state.cores = others;
+  state.onlySpecs = null;
+  state.gridResults = out;
+}
+/** 조합들을 빠르게 계산해 점수(작업자 여러 개가 나눠서 부름) */
+export function scoreGridBatch(combos) {
+  const base = state.plate;
+  gridBasePlate = base;
+  const out = [];
+  (combos || []).forEach((c) => {
+    try {
+      state.plate = plateWithSpans(c.cx.seq, c.cy.seq);
+      refreshVariants(true);
+      const b = bestValid(state.variants);
+      // 화면으로 돌려보내는 건 점수·코어 자리만(배치 전체를 보내면 큰 평면에서 화면이 멈춤)
+      if (b) out.push({ cx: c.cx, cy: c.cy, score: b.score, stalls: b.v.metrics.stalls || 0, valid: Boolean(b.v.metrics.valid), cores: (b.v.cores || []).map((k) => { const { interior, ...rest } = k; return rest; }) });
+    } catch (e) { /* 이 조합 건너뜀 */ }
+  });
+  state.plate = base;
+  gridBasePlate = null;
+  state.gridResults = out;
+  return out;
+}
+/** 확인 단계: 엔진이 고른 코어를 격자 칸에 맞춘 뒤(코어 고정) 다시 계산 → 실제로 놓일 모양의 대수 */
+export function verifyGridBatch(items) {
+  const base = state.plate;
+  const baseCores = state.cores;
+  gridBasePlate = base;
+  const out = [];
+  (items || []).forEach((c) => {
+    try {
+      state.plate = plateWithSpans(c.cx.seq, c.cy.seq);
+      const start = (c.cores && c.cores.length === baseCores.length)
+        ? c.cores.map((k, i) => ({ ...baseCores[i], x: k.x, y: k.y, w: k.w, d: k.d }))
+        : baseCores.map((k) => ({ ...k }));
+      // 첫 코어는 가까운 격자 자리 3곳까지 시도(검사 통과하는 자리 우선), 나머지 코어는 가장 가까운 칸
+      const keep = rampKeepOut(state.ramps, state.plate);
+      const firstOpts = start.length ? snapCoreToCells(start[0], state.plate, keep, [], { all: 3 }) : [];
+      let pick = null;
+      for (const first of (firstOpts.length ? firstOpts : [start[0]])) {
+        state.cores = start.map((k, i) => (i === 0 ? first : k));
+        if (state.cores.length > 1) {
+          const placed = [state.cores[0]];
+          state.cores = [state.cores[0]].concat(state.cores.slice(1).map((k) => { const n = clampCore(snapCoreToCells(k, state.plate, keep, placed), state.plate); placed.push(n); return n; }));
+        }
+        state.cores = state.cores.map((k) => clampCore(k, state.plate));
+        state.coreSet = true;
+        refreshVariants(true);
+        const b = bestValid(state.variants);
+        if (b && (!pick || b.score > pick.score)) pick = { score: b.score, stalls: b.v.metrics.stalls || 0, valid: Boolean(b.v.metrics.valid), cores: state.cores.map((k) => { const { interior, ...rest } = k; return rest; }) };
+        if (b && b.v.metrics && b.v.metrics.valid) break;
+      }
+      if (pick) out.push({ cx: c.cx, cy: c.cy, ...pick });
+    } catch (e) { /* 건너뜀 */ }
+  });
+  state.plate = base;
+  state.cores = baseCores;
+  gridBasePlate = null;
+  state.gridResults = out;
+  return out;
+}
+/** 한 격자를 전체 후보(부가 안 포함)로 */
+export function fullGridVariants(combo) {
+  const base = state.plate;
+  gridBasePlate = base;
+  try {
+    state.plate = plateWithSpans(combo.cx.seq, combo.cy.seq);
+    refreshVariants(false);
+    state.gridResults = [{ cx: combo.cx, cy: combo.cy, variants: state.variants, score: (bestValid(state.variants) || {}).score || 0 }];
+  } finally {
+    state.plate = base;
+    gridBasePlate = null;
+  }
+  return state.gridResults;
+}
+/** 점수 결과 → 서로 다른 격자 상위 3개로 추천 목록 만들고 1등 적용 */
+export function adoptGridResults(scored, fullByKey = {}) {
+  const key = (r) => `${r.cx.label}|${r.cy.label}`;
+  const sorted = (scored || []).slice().sort((p, q) => q.score - p.score);
+  const top = sorted.slice(0, 3);
+  const all = [];
+  top.forEach((t, gi) => {
+    const full = fullByKey[key(t)];
+    const vs = full && full.length ? full : (t.variants || []);
+    vs.forEach((v) => {
+      all.push({
+        ...v,
+        recommended: false,
+        id: `${"ABC"[gi] || ""}-${v.id}`,
+        grid: { sx: t.cx.seq, sy: t.cy.seq, label: `가로 ${t.cx.label} × 세로 ${t.cy.label}`, rank: gi },
+      });
+    });
+  });
+  state.gridResults = null;
+  if (!all.length) return false;
+  const bestAll = bestValid(all);
+  const bi = all.indexOf(bestAll.v);
+  all[bi] = { ...all[bi], recommended: true };
+  state.variants = all;
+  applyVariant(bi);
+  return true;
+}
+/** 모든 코어를 지금 격자 칸에 맞춤 */
+export function snapAllCores() {
+  if (!state.plate || state.siteType === "complex") return;
+  const keep = rampKeepOut(state.ramps, state.plate);
+  const placed = [];
+  state.cores = state.cores.map((c) => {
+    const n = clampCore(snapCoreToCells(c, state.plate, keep, placed), state.plate);
+    placed.push(n);
+    return n;
+  });
+  syncCore();
+}
+/** 놓은 코어(크기·대략 자리 그대로) 기준으로 격자 후보들을 다시 계산 — 작업자에서 부름. args: [격자 번호들] */
+export function scoreGridsWithCores(idxs) {
+  const base = { ...state.plate };
+  const keepCores = state.cores.map((c) => ({ ...c }));
+  const out = [];
+  (idxs || []).forEach((i) => {
+    const opt = state.gridOptions && state.gridOptions[i];
+    if (!opt) return;
+    state.plate = { ...base, spansX: opt.cx.seq.slice(), spansY: opt.cy.seq.slice() };
+    // 코어를 지금 자리 그대로 / 새 격자 줄에 맞춘 자리 — 둘 다 해 보고 나은 쪽
+    let pick = null;
+    [false, true].forEach((snapIt) => {
+      state.cores = keepCores.map((c) => ({ ...c }));
+      try {
+        if (snapIt) snapAllCores();
+        state.coreSet = true;
+        refreshVariants(true);
+        const b = bestValid(state.variants);
+        if (b && (!pick || b.score > pick.score)) pick = { score: b.score, stalls: b.v.metrics.stalls || 0, valid: Boolean(b.v.metrics.valid), cores: state.cores.map((c) => ({ x: c.x, y: c.y, w: c.w, d: c.d })) };
+      } catch (e) { /* 건너뜀 */ }
+    });
+    if (pick) out.push({ i, stalls: pick.stalls, valid: pick.valid, cores: pick.cores });
+  });
+  state.plate = base;
+  state.cores = keepCores;
+  state.gridResults = out;
+}
+/** 코어 단계에서 기둥 격자 후보 i번을 고름 → 평면 격자 바꾸고 코어를 새 격자 칸에 맞춤 */
+export function applyGridChoice(i) {
+  const opt = state.gridOptions && state.gridOptions[i];
+  if (!opt) return;
+  state.gridChosen = i;
+  state.spansX = opt.cx.seq.join(", ");
+  state.spansY = opt.cy.seq.join(", ");
+  state.plate = { ...state.plate, spansX: opt.cx.seq.slice(), spansY: opt.cy.seq.slice() };
+  // 그 격자에서 대수가 잘 나온 코어 자리로 옮겨 놓고(코어 수가 같을 때) 격자 칸에 맞춤 — 그다음 사용자가 옮길 수 있음
+  // 놓은 코어 기준으로 다시 계산해 둔 자리가 있으면 그 자리(크기 그대로)
+  const wc = state.corePlaced && opt.withCore && opt.withCore.cores;
+  const sameSize = !state.corePlaced && opt.cores && opt.cores.length === state.cores.length
+    && opt.cores.every((c, k) => Math.abs(c.w - state.cores[k].w) < 0.05 && Math.abs(c.d - state.cores[k].d) < 0.05);
+  if (wc && wc.length === state.cores.length) {
+    state.cores = wc.map((c, k) => ({ ...state.cores[k], x: c.x, y: c.y }));
+    syncCore();
+  } else if (sameSize) {
+    state.cores = opt.cores.map((c, i) => ({ ...state.cores[i], x: c.x, y: c.y, w: c.w, d: c.d }));
+    syncCore();   // 엔진이 이미 격자에 맞춘 자리
+  } else snapAllCores();
+  // 기둥·코어 고정 모드에서 사용자가 아직 코어를 안 놓았으면: 사이드·정중앙 후보 중 대수가 가장 많은 칸
+  state.coreNoLoop = false;
+  if (!state.corePlaced && state.gridOnly !== false) autoCoreCells();
+  if (state.corePlaced) state.coreSet = true;
+  rebuildLayout();
+  emit();
+}
+/** 코어 단계: 코어 크기(m)만 바꿈 — 아직 안 놓았으면 위치 계산 없이 크기만 */
+export function setCoreSize(w, d) {
+  const core = state.cores[state.coreIndex];
+  if (!core) return;
+  const W = Number(w); const D = Number(d);
+  if (!(W >= 3 && W <= 30 && D >= 3 && D <= 30)) return;
+  if (state.corePlaced) { updateCore({ w: W, d: D }); return; }
+  state.cores[state.coreIndex] = { ...core, w: W, d: D };
+  syncCore();
+  emit();
+}
+/** 코어 단계: 정한 크기(m)로 코어 하나 추가 — 크기 그대로 기둥 줄에 맞춰, 다른 코어·램프와 안 겹치는 가까운 자리 */
+function coreSpotFor(W, D) {
+  const fresh = !state.corePlaced;
+  const keep = rampKeepOut(state.ramps, state.plate);
+  const others = fresh ? [] : state.cores.slice();
+  let seed = { x: state.plate.width / 2 - W / 2, y: state.plate.depth / 2 - D / 2 };
+  const opt = state.gridOptions && state.gridOptions[state.gridChosen];
+  if (fresh && opt && opt.cores && opt.cores[0]) {
+    const o = opt.cores[0];
+    seed = { x: o.x + o.w / 2 - W / 2, y: o.y + o.d / 2 - D / 2 };
+  }
+  const core = clampCore({ ...seed, w: W, d: D, kind: "building", grid: true }, state.plate);
+  return clampCore(snapCoreToCells(core, state.plate, keep, others), state.plate);
+}
+/** 「코어 추가」를 누르면 놓일 자리 미리보기(상태는 안 바꿈) */
+export function previewCoreSized(w, d) {
+  if (!state.plate) return null;
+  const W = Number(w); const D = Number(d);
+  if (!(W >= 3 && W <= 30 && D >= 3 && D <= 30)) return null;
+  try { const c = coreSpotFor(W, D); return { x: c.x, y: c.y, w: c.w, d: c.d }; } catch (e) { return null; }
+}
+export function addCoreSized(w, d, spec = null, at = null) {
+  if (!state.plate) return false;
+  const W = Number(w); const D = Number(d);
+  if (!(W >= 3 && W <= 30 && D >= 3 && D <= 30)) return false;
+  const fresh = !state.corePlaced;
+  let core = at ? clampCore({ x: at.x, y: at.y, w: W, d: D, kind: "building", grid: true }, state.plate) : coreSpotFor(W, D);
+  if (spec) core.spec = { ...spec };
+  state.corePreview = null;
+  state.cores = fresh ? [core] : state.cores.concat([core]);
+  state.coreIndex = state.cores.length - 1;
+  // (2026-12-01) 기둥·코어 고정: 새 코어는 격자 칸을 꽉 채우는 크기로, 사이드·모서리 후보 중 대수 최대(막다른 차로 없는) 자리에
+  if (state.gridOnly !== false) {
+    try { autoCoreCells(state.coreIndex); } catch (e) { /* 그대로 */ }
+  } else state.coreNoLoop = false;
+  state.corePlaced = true;
+  state.coreSet = true;
+  syncCore();
+  state.selection = { type: "core", index: state.coreIndex };
+  rebuildLayout();
+  emit();
+  return true;
+}
+/** 고른 코어 안 승강기·계단 크기 정하기 (spec=null이면 자동으로) */
+export function setCoreSpec(index, spec) {
+  const core = state.cores[index];
+  if (!core) return;
+  const next = { ...core };
+  if (spec) next.spec = { ...spec }; else delete next.spec;
+  // 크기가 바뀌면 끌어 옮긴 승강기·계단 자리는 초기화(문 자리는 유지)
+  if (next.interiorEdit) next.interiorEdit = { door: next.interiorEdit.door, items: {} };
+  delete next.interior;
+  state.cores[index] = next;
+  state.coreIndex = index;
+  syncCore();
+  rebuildLayout();
+  emit();
+}
+/** 고른 코어 출입문을 한 면(n·s·e·w) 가운데로 — 승강기·계단은 그 반대쪽 벽에 다시 붙음 */
+export function setCoreDoor(index, side) {
+  const core = state.cores[index];
+  if (!core || !["n", "s", "e", "w"].includes(side)) return;
+  const next = { ...core, interiorEdit: { door: { side, u: 0.5 }, items: {} } };
+  delete next.interior;
+  delete next.doorSide;
+  state.cores[index] = next;
+  state.coreIndex = index;
+  syncCore();
+  rebuildLayout();
+  emit();
+}
+/** 코어 단계: 코어 하나 지우기 — 마지막 하나면 «아직 안 놓음»으로 */
+export function deleteCoreAt(index) {
+  if (!state.cores[index]) return;
+  if (state.cores.length <= 1) {
+    state.corePlaced = false;
+    state.coreSet = false;
+    emit();
+    return;
+  }
+  state.cores.splice(index, 1);
+  state.coreIndex = Math.max(0, Math.min(state.coreIndex, state.cores.length - 1));
+  syncCore();
+  state.selection = { type: "core", index: state.coreIndex };
+  rebuildLayout();
+  emit();
+}
+/** 코어 단계: 「코어 놓기」 — 정한 크기 그대로, 고른 격자에서 대수가 잘 나온 자리 근처 기둥 줄에 맞춰 둠 */
+export function placeCoreNow() {
+  if (!state.plate || !state.cores.length) return;
+  const opt = state.gridOptions && state.gridOptions[state.gridChosen];
+  if (opt && opt.cores && opt.cores.length === state.cores.length) {
+    // 크기는 그대로, 중심만 그 자리로
+    state.cores = state.cores.map((c, k) => {
+      const o = opt.cores[k];
+      return { ...c, x: o.x + o.w / 2 - c.w / 2, y: o.y + o.d / 2 - c.d / 2 };
+    });
+  }
+  snapAllCores();
+  state.corePlaced = true;
+  state.coreNoLoop = false;
+  state.coreSet = true;
+  state.selection = { type: "core", index: state.coreIndex };
+  rebuildLayout();
+  emit();
+}
+/** 격자 후보를 다시 계산해야 하는지(평면·램프가 바뀌었는지) */
+export function gridKeyNow() {
+  const p = state.plate;
+  if (!p) return "";
+  const r = (state.ramps || []).map((x) => `${x.edge}:${x.t}:${x.placement}:${x.x}:${x.y}`).join(",");
+  return `${p.width}x${p.depth}|${(p.polygon || []).length}|${state.floorHeight}|${state.rampPlacement}|${r}|${state.lowerRampMode}`;
+}
+/** 점수 결과 → 서로 다른 격자 상위 3개 후보로 저장 */
+export function setGridOptions(scored) {
+  const sorted = (scored || []).slice().sort((p, q) => q.score - p.score);
+  const seen = new Set();
+  const opts = [];
+  sorted.forEach((r) => {
+    const k = `${r.cx.label}|${r.cy.label}`;
+    if (seen.has(k) || opts.length >= 3) return;
+    seen.add(k);
+    const b = r.variants ? bestValid(r.variants) : null;
+    opts.push({
+      cx: r.cx, cy: r.cy, score: r.score,
+      stalls: r.stalls != null ? r.stalls : (b ? (b.v.metrics.stalls || 0) : 0),
+      valid: r.valid != null ? r.valid : Boolean(b && b.v.metrics.valid),
+      cores: r.cores || (b && b.v.cores ? b.v.cores.map((c) => { const { interior, ...rest } = c; return rest; }) : null),   // 격자 칸에 맞춘 코어 자리
+    });
+  });
+  state.gridOptions = opts;
+  state.gridResults = null;
+  state.gridKey = gridKeyNow();
+}
+
+/** 작업자 없이 한 번에(대체 경로) */
+function recommendWithGrids() {
+  const base = state.plate;
+  const combos = gridCombos(base);
+  const scored = scoreGridBatch(combos);
+  const top = scored.slice().sort((p, q) => q.score - p.score)[0];
+  const full = {};
+  if (top) full[`${top.cx.label}|${top.cy.label}`] = fullGridVariants(top)[0].variants;
+  state.plate = base;
+  if (!adoptGridResults(scored, full)) {
+    refreshVariants();
+    const best0 = Math.max(0, state.variants.findIndex((variant) => variant.recommended));
+    applyVariant(best0 >= 0 ? best0 : 0);
+  }
 }
 
 export function loadReference() {
   const sample = referenceCase;
+  state.siteType = "single";
+  state.buildings = [];
   state.parkWidth = sample.width;
   state.parkDepth = sample.depth;
   state.columnSpacing = sample.spacing;
@@ -437,16 +1333,15 @@ export function loadReference() {
   state.minClear = sample.minClear;
   state.siteMargin = sample.siteMargin;
   state.rampPlacement = sample.rampPlacement;
-  state.coreAuto = false;
-  state.roadEdge = sample.ramp?.edge || "w";
   state.entranceMode = sample.entranceMode;
-  state.circulation = "ccw";
+  state.circulation = sample.circulation;
   state.rampWidth = sample.ramp.width;
-  // 기준 사례의 램프 길이도 층고와 도로변 완경사 규정으로 다시 계산한다.
-  state.rampLength = minStraightRampLength(state.floorHeight, rampTransitions({ legalStalls: calculateDemand(state.demand, null, state.columnSpacing).legalStalls }));
+  state.rampLength = sample.ramp.length;
   state.entranceWidth = sample.ramp.width;
   state.demand.projectName = sample.projectName;
   state.referenceNotes = sample.notes.slice();
+  state.sizeSet = true;
+  state.rampStartSet = true;
   state.overlay = {
     url: "assets/reference-basement.png",
     mode: "off",
@@ -460,12 +1355,11 @@ export function loadReference() {
   state.coreIndex = 0;
   syncCore();
   state.openings = [];
-  state.ramps = [{
+  state.ramps = [ensureModules({
     id: state.nextId++,
     ...sample.ramp,
-    length: state.rampLength,
     placement: "external",
-  }];
+  }, state.plate)];
   state.selection = null;
   refreshVariants();
   const best = Math.max(0, state.variants.findIndex((variant) => variant.recommended));
@@ -487,27 +1381,16 @@ export function setStep(step) {
   emit();
 }
 
-// 3D로 못 넘어가는 문제(배치 자체가 불가능)와, 넘어가되 알려 줄 주의 사항을 나눈다.
-const BLOCKING = new Set(["opening", "ramp", "network", "column", "slope", "site", "overlap", "empty"]);
-export function issueGroups() {
-  const errors = [];
-  const warnings = [];
-  if (!state.plate) return { errors, warnings };
-  if (!state.cores.length) errors.push("코어가 없습니다.");
-  if (!state.ramps.length) errors.push("램프를 평면 외곽에 놓으세요.");
-  if (!state.openings.length) errors.push("입구 또는 출구를 평면 외곽에 놓으세요.");
-  (state.issues || []).forEach((issue) => {
-    if (state.accessNote && issue.type === "road") return;   // 도로변에 램프가 안 들어가 옆 변으로 옮긴 경우는 아래 안내로 대신
-    (BLOCKING.has(issue.type) ? errors : warnings).push(issue.label);
-  });
-  if (state.accessNote) warnings.push(state.accessNote);
-  if (state.metrics && state.metrics.columnHits > 0 && !errors.some((e) => e.includes("기둥 충돌"))) errors.push(`주차칸-기둥 충돌 ${state.metrics.columnHits}건`);
-  if (!errors.length && !state.connected && state.ramps.length && state.openings.length) errors.push("입구, 램프, 출구가 하나의 차로로 이어지지 않습니다.");
-  return { errors: [...new Set(errors)], warnings: [...new Set(warnings)] };
-}
-
 export function readyFor3d() {
-  return Boolean(state.plate && state.cores.length && state.openings.length && state.ramps.length && state.connected && !issueGroups().errors.length);
+  // 동선·램프 경고가 있어도 평면·칸·램프만 있으면 3D를 볼 수 있게 한다(경고는 UI에 남김).
+  const hasAccess = (state.openings && state.openings.length > 0) || (state.ramps && state.ramps.length > 0);
+  return Boolean(
+    state.plate
+    && state.cores.length
+    && hasAccess
+    && state.ramps.length
+    && (state.stalls?.length > 0),
+  );
 }
 
 export function demandResult() {
@@ -523,6 +1406,8 @@ export function summary() {
   const floors = basementCount(required, placed);
   const totalStalls = placed * floors;
   const metrics = state.metrics;
+  const buildingFloors = state.buildings.reduce((sum, b) => sum + (b.floors || 0), 0);
+  const stairCores = state.cores.filter((c) => c.kind === "stair").length;
   return {
     width: plate ? plate.width : 0,
     depth: plate ? plate.depth : 0,
@@ -540,29 +1425,32 @@ export function summary() {
     connected: state.connected,
     similarity: metrics ? metrics.similarity : 0,
     aisleRatio: metrics ? metrics.aisleRatio : 0,
+    demand,
+    siteType: state.siteType,
+    buildingCount: state.buildings.length,
+    buildingFloors,
+    maxBuildingFloors: state.buildings.reduce((m, b) => Math.max(m, b.floors || 0), 0),
+    stairCores,
     stallTypes: metrics ? metrics.stallTypes : null,
     stallTargets: metrics ? metrics.stallTargets : null,
-    demand,
+    // 법정 구획 비율은 «전체 주차대수» 기준 → 층당 개수 × 층수, 목표도 전체 대수로 다시 계산
+    stallTypesTotal: metrics && metrics.stallTypes ? Object.fromEntries(Object.entries(metrics.stallTypes).map(([k, v]) => [k, Number(v) * floors || 0])) : null,
+    stallTargetsTotal: metrics && metrics.stallTypes ? stallRuleTargets({ ...currentStallRules(), placedStalls: totalStalls }) : null,
   };
 }
 
 export function updateCore(partial) {
   const current = state.cores[state.coreIndex];
   if (!current || !state.plate) return;
-  state.coreAuto = false;   // 직접 손댄 코어는 다음 평면 만들기 때 자동으로 옮기지 않는다
-  // 가로·세로를 m로 직접 넣으면 격자 맞춤을 끄고, 칸 수를 고르면 다시 켠다.
-  const merged = { ...current, ...partial };
-  if (partial.x != null || partial.y != null) merged.manual = true;   // 끌어 놓은 코어: 램프와 겹치면 램프 면에 붙임
-  if (partial.w != null || partial.d != null) { merged.grid = false; delete merged.nx; delete merged.ny; }
-  if (partial.nx != null || partial.ny != null) {
-    merged.grid = true;
-    const step = state.plate.spacing || 8.1;
-    merged.w = (merged.nx || 1) * step;
-    merged.d = (merged.ny || 1) * step;
-  }
-  const next = clampCore(snapCore(clampCore(merged, state.plate), state.plate), state.plate);
+  let next = clampCore({ ...current, ...partial }, state.plate);
   if (![next.x, next.y, next.w, next.d].every(Number.isFinite)) return;
+  // 코어는 기둥 격자 칸에 맞춰 놓는다(안쪽 배치만 바꿀 때는 그대로)
+  if (state.coreSnap !== false && !(partial && partial.interiorEdit) && state.siteType !== "complex") {
+    const others = state.cores.filter((c, i) => i !== state.coreIndex);
+    next = clampCore(snapCoreToCells(next, state.plate, rampKeepOut(state.ramps, state.plate), others), state.plate);
+  }
   state.cores[state.coreIndex] = next;
+  state.coreSet = true;
   syncCore();
   state.selection = { type: "core", index: state.coreIndex };
   rebuildLayout();
@@ -578,27 +1466,231 @@ export function selectCore(index) {
 }
 
 export function addCore() {
+  if (state.siteType === "complex") {
+    addBuilding();
+    return;
+  }
   if (!state.plate) return;
-  state.noCore = false;
-  const core = defaultCore(state.plate);
-  core.x = round1(core.x + state.cores.length * 2);
-  state.cores.push(clampCore(core, state.plate));
+  // 겹치지 않게 빈 자리에 둔다(기존 +2m 스택 버그 수정).
+  const placed = defaultCores(state.plate, state.cores.length + 1);
+  const next = placed[placed.length - 1];
+  next.kind = "building";
+  state.cores.push(clampCore(next, state.plate));
+  state.corePlaced = true;
+  state.coreNoLoop = false;
   state.coreIndex = state.cores.length - 1;
   syncCore();
   rebuildLayout();
   emit();
 }
 
-// 선택한 코어 삭제. 마지막 하나도 지울 수 있다(코어 없이 배치, '코어 추가'로 다시 만듦).
-export function removeCore() {
-  if (!state.plate || !state.cores.length) return;
-  state.cores.splice(state.coreIndex, 1);
-  state.noCore = state.cores.length === 0;
-  state.coreIndex = Math.max(0, Math.min(state.coreIndex, state.cores.length - 1));
-  if (state.selection && state.selection.type === "core") state.selection = null;
+const DEFAULT_TOWER_W = 22;
+const DEFAULT_TOWER_D = 14;
+
+function makeBuilding(index, core) {
+  const name = `${101 + index}동`;
+  const tower = defaultTower(core.w, core.d, DEFAULT_TOWER_W, DEFAULT_TOWER_D);
+  return {
+    id: state.nextId++,
+    name,
+    floors: 15,
+    floorHeight: 2.9,
+    tower,
+    blockUnder: true,
+  };
+}
+
+function linkBuildingsToCores(cores) {
+  const list = cores.map((c) => ({ ...c, kind: c.kind || "building" }));
+  while (state.buildings.length < list.length) {
+    state.buildings.push(makeBuilding(state.buildings.length, list[state.buildings.length]));
+  }
+  list.forEach((core, i) => {
+    const b = state.buildings[i];
+    if (!b) return;
+    core.buildingId = b.id;
+    core.kind = "building";
+    b.tower = b.tower || defaultTower(core.w, core.d);
+  });
+  state.cores = list;
+  state.coreIndex = 0;
   syncCore();
-  rebuildLayout();
+}
+
+export function setSiteType(type) {
+  if (type !== "single" && type !== "complex") return;
+  if (state.siteType === type) return;
+  state.siteType = type;
+  if (type === "complex") {
+    if (!state.buildings.length) {
+      // 평면이 아직 없으면 임시 크기로 코어를 잡고, generatePlate 때 다시 맞춤.
+      const probe = {
+        ...(state.plate || plateFromState()),
+        expectTowerW: DEFAULT_TOWER_W,
+        expectTowerD: DEFAULT_TOWER_D,
+      };
+      const cores = defaultCores(probe, 1);   // (2026-12-01) 단지형 기본 동 1개(필요하면 «동 추가»)
+      state.buildings = [];
+      cores.forEach((core, i) => {
+        const b = makeBuilding(i, core);
+        core.buildingId = b.id;
+        core.kind = "building";
+        state.buildings.push(b);
+      });
+      state.cores = cores.map((c) => (state.plate ? clampCore(c, state.plate) : c));
+      syncCore();
+    }
+    state.demand.active = { ...(state.demand.active || {}), apartment: true };
+    state.noGroundAccess = true;
+    // 단지형은 동·코어가 많아 외부 램프+짧은 대지 여유가 자주 깨진다 → 내부 램프를 기본으로.
+    preferInternalRampForComplex("단지형으로 바꿔 내부 램프를 기본으로 썼습니다.");
+  } else {
+    state.buildings = [];
+    if (state.plate) {
+      state.cores = [clampCore({ ...defaultCore(state.plate), kind: "building" }, state.plate)];
+    } else {
+      state.cores = [];
+    }
+    state.coreIndex = 0;
+    syncCore();
+    if (state.plate) {
+      state.plate.blockRects = [];
+      state.plate.buildings = [];
+    }
+  }
+  if (state.plate) rebuildLayout();
   emit();
+}
+
+/** 단지형은 내부 램프를 기본으로 쓴다(외부+짧은 대지 여유가 자주 깨짐). */
+function preferInternalRampForComplex(notice) {
+  if (state.rampPlacement === "internal"
+    && (state.ramps || []).every((r) => (r.placement || "internal") === "internal")) {
+    return;
+  }
+  state.rampPlacement = "internal";
+  state.ramps = (state.ramps || []).map((r) => ({ ...r, placement: "internal" }));
+  if (notice) state.referenceNotes = (state.referenceNotes || []).concat([notice]);
+}
+
+/** @returns {string|null} 사용자 안내 문장(바꿨을 때만). */
+function ensureComplexRampFits() {
+  if (state.siteType !== "complex") return null;
+  const edge = state.roadEdge || (state.ramps[0] && state.ramps[0].edge) || "w";
+  const length = defaultRampLength(state.plate || plateFromState(), edge);
+  const external = state.rampPlacement === "external"
+    || (state.ramps[0] && state.ramps[0].placement === "external");
+  if (!external) return null;
+  const ramp = {
+    ...(state.ramps[0] || {}),
+    edge,
+    width: state.rampWidth || 6,
+    length: state.rampLength || length,
+    placement: "external",
+  };
+  const plate = {
+    ...(state.plate || plateFromState()),
+    buildings: state.buildings,
+    siteMargin: state.siteMargin,
+    siteMargins: state.siteMargins,
+  };
+  const clear = externalRampClearance(ramp, plate);
+  if (clear.fits) return null;
+  state.rampPlacement = "internal";
+  state.ramps = (state.ramps || []).map((r) => ({ ...r, placement: "internal", length: r.length || length }));
+  return `외부 램프(${clear.need}m)가 대지 여유 ${clear.have}m를 넘어 내부 램프로 바꿨습니다.`;
+}
+
+export function addBuilding() {
+  if (state.siteType !== "complex") return;
+  const probe = state.plate || plateFromState();
+  const buildingCores = state.cores.filter((c) => (c.kind || "building") !== "stair");
+  const stairs = state.cores.filter((c) => c.kind === "stair");
+  const next = defaultCores(probe, buildingCores.length + 1);
+  const core = next[next.length - 1];
+  const building = makeBuilding(state.buildings.length, core);
+  core.buildingId = building.id;
+  core.kind = "building";
+  state.buildings.push(building);
+  state.cores = buildingCores.concat(
+    [state.plate ? clampCore(core, state.plate) : core],
+    stairs,
+  );
+  state.coreIndex = buildingCores.length;
+  syncCore();
+  if (state.plate) rebuildLayout();
+  emit();
+}
+
+export function removeBuilding(id) {
+  if (state.siteType !== "complex") return;
+  if (state.buildings.length <= 1) return;
+  state.buildings = state.buildings.filter((b) => b.id !== id);
+  state.cores = state.cores.filter((c) => c.buildingId !== id);
+  state.coreIndex = Math.min(state.coreIndex, Math.max(0, state.cores.length - 1));
+  syncCore();
+  if (state.plate) rebuildLayout();
+  emit();
+}
+
+export function updateBuilding(id, partial) {
+  const building = state.buildings.find((b) => b.id === id);
+  if (!building) return;
+  if (partial.name != null) building.name = String(partial.name);
+  if (partial.floors != null) building.floors = Math.max(1, Number(partial.floors) || 1);
+  if (partial.floorHeight != null) building.floorHeight = Math.max(2.5, Number(partial.floorHeight) || 2.9);
+  if (partial.blockUnder != null) building.blockUnder = Boolean(partial.blockUnder);
+  if (partial.tower) {
+    building.tower = { ...building.tower, ...partial.tower };
+  }
+  if (state.plate) rebuildLayout();
+  emit();
+}
+
+export function addStairCore(point) {
+  const probe = state.plate || plateFromState();
+  let near = point;
+  if (!near) {
+    // 빈 자리: 기존 코어와 겹치지 않는 후보
+    const cx = probe.width / 2;
+    const cy = probe.depth * 0.25;
+    near = { x: cx, y: cy };
+  }
+  const core = stairCore(probe, near);
+  // 다른 코어와 겹치면 x를 밀어 본다.
+  const others = state.cores.slice();
+  for (let k = 0; k < 8; k += 1) {
+    const hit = others.some((o) => {
+      const ox = Math.min(core.x + core.w, o.x + o.w) - Math.max(core.x, o.x);
+      const oy = Math.min(core.y + core.d, o.y + o.d) - Math.max(core.y, o.y);
+      return ox > 0.01 && oy > 0.01;
+    });
+    if (!hit) break;
+    core.x = round1(core.x + 8);
+    if (state.plate) Object.assign(core, clampCore(core, state.plate));
+  }
+  state.cores.push(state.plate ? clampCore(core, state.plate) : core);
+  state.coreIndex = state.cores.length - 1;
+  syncCore();
+  state.selection = { type: "core", index: state.coreIndex };
+  if (state.plate) rebuildLayout();
+  emit();
+}
+
+export function buildingOfCore(core) {
+  if (!core || core.buildingId == null) return null;
+  return state.buildings.find((b) => b.id === core.buildingId) || null;
+}
+
+export function coreLabel(core, index) {
+  if (!core) return `코어 ${index + 1}`;
+  if (core.kind === "stair") {
+    const stairIndex = state.cores.filter((c, i) => i <= index && c.kind === "stair").length;
+    return `계단 ${stairIndex}`;
+  }
+  const building = buildingOfCore(core);
+  if (building) return `${building.name} 코어`;
+  return `코어 ${index + 1}`;
 }
 
 export function updateCoreArea(area) {
@@ -611,7 +1703,7 @@ export function updateCoreArea(area) {
 }
 
 export function placeOpening(kind, edge, t) {
-  if (state.entranceMode === "integrated" || state.rampPlacement !== "external") return;
+  if (state.entranceMode === "integrated") return;
   const opening = clampOpening({
     id: state.nextId++,
     kind,
@@ -636,14 +1728,37 @@ export function moveOpening(id, edge, t) {
   emit();
 }
 
+// (2026-11-30) 기둥·코어 고정 모드: 직선 램프는 변을 따라 기둥 칸(차로가 들어가는 틈) 가운데로 맞춤 — 램프 입구가 차로 줄에 바로 이어지게
+function snapRampT(edge, t) {
+  try {
+    if (state.gridOnly === false || !state.plate) return t;
+    const form = state.rampForm || "auto";
+    if (!["auto", "straight"].includes(form)) return t;
+    const g = coreGridLines(state.plate);
+    const lines = edge === "s" || edge === "n" ? g.gx : g.gy;
+    const col = Math.max(state.plate.columnWidth || 0.5, state.plate.columnDepth || 0.5);
+    let best = t; let bd = Infinity;
+    for (let i = 0; i + 1 < lines.length; i += 1) {
+      if (lines[i + 1] - lines[i] < 6 + col + 0.1) continue;
+      const c = (lines[i] + lines[i + 1]) / 2;
+      if (Math.abs(c - t) < bd) { bd = Math.abs(c - t); best = c; }
+    }
+    // 대지 끝에 딱 붙이는 자리(모서리 램프)도 후보 — 벽 칸이 좁아 칸 가운데 후보만 있으면 끝에 못 붙었음
+    const along = edge === "s" || edge === "n" ? state.plate.width : state.plate.depth;
+    const half = (Number(state.rampWidth) || 6) / 2;
+    [half, along - half].forEach((c) => {
+      if (Math.abs(c - t) <= bd + 0.01 || Math.abs(c - t) < half + 1) { if (Math.abs(c - t) < bd || Math.abs(c - t) < half + 1) { bd = Math.abs(c - t); best = c; } }
+    });
+    return Math.round(best * 100) / 100;
+  } catch (e) { return t; }
+}
+
 export function placeRamp(edge, t) {
-  // 램프는 2차로 양방향 하나만 둔다. 이미 있으면 새로 만들지 않고 그 램프를 옮긴다.
+  t = snapRampT(edge, t);
   const length = defaultRampLength(state.plate, edge);
   state.rampLength = length;
-  const keepId = state.ramps.length ? state.ramps[0].id : state.nextId++;
-  state.openings = state.openings.filter((opening) => !opening.linkedRamp || opening.linkedRamp === keepId);
   const ramp = clampOpening({
-    id: keepId,
+    id: state.nextId++,
     edge,
     t,
     width: state.rampWidth,
@@ -651,30 +1766,278 @@ export function placeRamp(edge, t) {
     placement: state.rampPlacement,
   }, state.plate);
   ramp.placement = state.rampPlacement;
-  state.ramps = [ramp];
-  if (state.entranceMode === "integrated") syncIntegrated(ramp);
+  fitExternalRampForm(ramp);
+  state.ramps.push(ensureModules(ramp, state.plate));
+  if (state.entranceMode === "integrated") syncIntegrated(state.ramps[state.ramps.length - 1]);
   state.selection = { type: "ramp", id: ramp.id };
   rebuildLayout();
   emit();
 }
 
-export function moveRamp(id, edge, t, offset = undefined) {
+export function moveRamp(id, edge, t) {
+  t = snapRampT(edge, t);
+  pinLowerRampOverrides();
   const index = state.ramps.findIndex((item) => item.id === id);
   if (index < 0) return;
-  const { inset, ...prev } = state.ramps[index];
-  state.ramps[index] = clampOpening({
-    ...prev,
-    edge,
-    t,
-    pos: null,   // 직접 끌어 놓은 위치를 그대로 쓴다
-    placement: state.rampPlacement,
-    offset: offset === undefined ? prev.offset : (offset == null ? undefined : offset),   // 벽에서 떨어뜨려 놓은 거리(없으면 기본 자리)
-  }, state.plate);
-  state.ramps[index].placement = state.rampPlacement;
+  // 사슬 램프(이미 모듈 편집됨)는 예전 edge 끌기가 아니라 시작점 평행 이동으로 바꾼다(프롬프트 4).
+  const cur = state.ramps[index];
+  if (cur.modules && cur.legacy && !isLegacyEquivalent(cur, state.plate)) {
+    // 변 끌기는 아직 legacy 동기화만: edge/t를 바꾼 뒤 다시 migrate
+    const base = { ...cur.legacy, edge, t, width: cur.width, length: cur.length, placement: state.rampPlacement };
+    state.ramps[index] = ensureModules(base, state.plate);
+  } else {
+    const next = clampOpening({
+      ...(cur.legacy || {}),
+      ...cur,
+      edge,
+      t,
+      // 사슬로 바뀐 램프는 길이·형태가 legacy에만 있음 → 살려야 '자동'(직선/90°)이 다시 고름
+      length: Math.max(Number(cur.length ?? cur.legacy?.length) || 0, defaultRampLength(state.plate, edge)),
+      form: cur.form ?? cur.legacy?.form ?? state.rampForm ?? "auto",
+      placement: state.rampPlacement,
+    }, state.plate);
+    next.placement = state.rampPlacement;
+    fitExternalRampForm(next);
+    // edge/t가 바뀌면 사슬을 legacy에서 다시 만든다(외부 «직선+90°»로 방금 짠 사슬은 그대로)
+    if (next.modules && !(next.autoForm && next.modules.length)) {
+      delete next.modules;
+      delete next.x;
+      delete next.y;
+      delete next.heading;
+    }
+    delete next.legacy;
+    // 내부 직선+90°(자동 포함)가 이 자리에서 안 들어가면 가까운 옆벽 쪽으로 당겨 들어가는 자리를 찾음
+    if (next.placement !== "external") {
+      try {
+        if (rampShape(next, state.plate).ok === false) {
+          const along = edge === "n" || edge === "s" ? state.plate.width : state.plate.depth;
+          const half = Math.max(6.5, next.width || 6) / 2;
+          const cands = [half, along - half].sort((a, b) => Math.abs(a - t) - Math.abs(b - t));
+          for (const c of cands) if (rampShape({ ...next, t: c }, state.plate).ok !== false) { next.t = c; break; }
+        }
+      } catch (e) { /* 그대로 */ }
+    }
+    state.ramps[index] = ensureModules(next, state.plate);
+  }
   if (state.entranceMode === "integrated") syncIntegrated(state.ramps[index]);
   state.selection = { type: "ramp", id };
   rebuildLayout();
   emit();
+}
+
+/**
+ * 출입 램프를 바꾸기 전에 현재 층간 위치를 고정한다.
+ * (덮어쓰기가 없으면 파생 위치를 스냅샷 → 이후 출입 변경에 끌려가지 않음)
+ */
+export function pinLowerRampOverrides() {
+  if (!state.plate || !(state.ramps && state.ramps.length)) return;
+  const mode = "same";
+  // 같은 자리: 층간은 출입을 따라감(고정하지 않음)
+  if (mode === "same") return;
+  const form = state.lowerRampForm || "auto";
+  const plate = {
+    ...state.plate,
+    lowerRampForm: form,
+    lowerRampMode: mode,
+    lowerRampOverrides: state.lowerRampOverrides || {},
+  };
+  const next = { ...(state.lowerRampOverrides || {}) };
+  for (const g of state.ramps) {
+    if (next[g.id] || next[String(g.id)]) continue;
+    const low = lowerFloorRamp(g, plate, mode, form, null);
+    if (!low) continue;
+    next[g.id] = {
+      edge: low.edge,
+      t: low.t,
+      placement: low.placement || "internal",
+    };
+  }
+  state.lowerRampOverrides = next;
+}
+
+/** 층간 램프(B2↓) 위치 덮어쓰기 — 출입과 독립 조정. */
+export function moveLowerRamp(groundId, edge, t, { live = false } = {}) {
+  if (!state.plate) return;
+  const along = edge === "n" || edge === "s" ? state.plate.width : state.plate.depth;
+  const nextT = Math.max(3, Math.min(along - 3, Number(t) || along / 2));
+  state.lowerRampOverrides = {
+    ...(state.lowerRampOverrides || {}),
+    [groundId]: {
+      ...(state.lowerRampOverrides?.[groundId] || {}),
+      edge,
+      t: round1(nextT),
+    },
+  };
+  state.selection = { type: "lowerRamp", id: groundId };
+  syncPlateMeta();
+  if (live) emit();
+  else {
+    rebuildLayout();
+    emit();
+  }
+}
+
+/** 사슬 시작점 평행 이동(0.5m 맞춤). live면 배치 엔진은 돌리지 않고 화면만 갱신.
+ *  건축선~이격 사이(대지 여유)까지 허용. 외곽 회전이 밖으로 나가면 외부형으로 맞춘다.
+ */
+export function moveRampFree(id, x, y, { live = false } = {}) {
+  if (!live) pinLowerRampOverrides();
+  else if (!(state.lowerRampOverrides && Object.keys(state.lowerRampOverrides).length)) {
+    pinLowerRampOverrides();
+  }
+  const index = state.ramps.findIndex((item) => item.id === id);
+  if (index < 0 || !state.plate) return;
+  let cur = ensureModules(state.ramps[index], state.plate);
+  // 외부 회전형(옛 형태, 모듈 없음): 도로 변을 따라 위치만 옮김
+  if (!Array.isArray(cur.modules) || !cur.modules.length) {
+    const edge = cur.edge || state.roadEdge || "s";
+    moveRamp(id, edge, edge === "s" || edge === "n" ? x : y);
+    return;
+  }
+  const m = siteMarginsOf(state.plate);
+  const W = state.plate.width;
+  const D = state.plate.depth;
+  const nx = Math.max(-m.w, Math.min(W + m.e, x));
+  const ny = Math.max(-m.s, Math.min(D + m.n, y));
+  cur = chainMoveRamp(cur, nx, ny);
+  // 외곽 회전·시작점이 건축선 밖이면 외부형으로 — 이격 띠에 램프가 남게
+  const form = cur.form || state.rampForm || "auto";
+  const outsidePlate = nx < -0.05 || ny < -0.05 || nx > W + 0.05 || ny > D + 0.05;
+  if (outsidePlate || form === "spiral") {
+    if (outsidePlate) {
+      cur = { ...cur, placement: "external" };
+      state.rampPlacement = "external";
+    }
+  }
+  const legal = Number(state.plate.legalStalls) || Number(state.demand?.required) || 0;
+  const { ramp: synced } = applyPlateMeta(cur, state.plate, { legalStalls: legal });
+  state.ramps[index] = synced;
+  if (state.entranceMode === "integrated") syncIntegrated(synced);
+  state.selection = { type: "ramp", id, module: state.selection?.module };
+  if (live) emit();
+  else {
+    rebuildLayout();
+    emit();
+  }
+}
+
+export function rotateSelectedRamp(quarter = 1) {
+  const selected = selectedRamp();
+  if (!selected || !state.plate) return;
+  const index = state.ramps.findIndex((item) => item.id === selected.id);
+  let cur = ensureModules(selected, state.plate);
+  if (!Array.isArray(cur.modules) || !cur.modules.length) return;   // 외부 회전형은 돌리기 없음
+  cur = chainRotateRamp(cur, quarter);
+  const legal = Number(state.plate.legalStalls) || 0;
+  const { ramp: synced } = applyPlateMeta(cur, state.plate, { legalStalls: legal });
+  state.ramps[index] = synced;
+  if (state.entranceMode === "integrated") syncIntegrated(synced);
+  rebuildLayout();
+  emit();
+}
+
+export function editRampModules(action, payload = {}) {
+  const selected = selectedRamp();
+  if (!selected || !state.plate) return;
+  const index = state.ramps.findIndex((item) => item.id === selected.id);
+  let cur = ensureModules(selected, state.plate);
+  if (!Array.isArray(cur.modules) || !cur.modules.length) return;   // 외부 회전형은 모듈 편집 없음
+  const after = state.selection?.module != null ? state.selection.module : null;
+  if (action === "addStraight") cur = chainAddModule(cur, "straight", null, after);
+  else if (action === "addTurnL") cur = chainAddModule(cur, "turn", "L", after);
+  else if (action === "addTurnR") cur = chainAddModule(cur, "turn", "R", after);
+  else if (action === "remove") {
+    const mi = after != null ? after : (cur.modules.length - 1);
+    cur = chainRemoveModule(cur, mi);
+    if (state.selection) state.selection = { ...state.selection, module: null };
+  } else if (action === "setLength" && after != null) {
+    cur = chainSetLength(cur, after, payload.length);
+  } else if (action === "autoFit") {
+    const legal = Number(state.plate.legalStalls) || Number(state.demand?.required) || 0;
+    const fit = chainAutoFit(cur, { floorHeight: state.floorHeight || state.plate.floorHeight || 3.2, legalStalls: legal });
+    cur = fit.ramp;
+  } else if (action === "setWidth") {
+    cur = { ...cur, width: Number(payload.width) || cur.width };
+  } else if (action === "setRadius") {
+    cur = {
+      ...cur,
+      innerRadius: Number(payload.radius) || cur.innerRadius || 6,
+      modules: (cur.modules || []).map((m) => (m.type === "turn" ? { ...m, radius: Number(payload.radius) || m.radius } : m)),
+    };
+  } else if (action === "setLevels") {
+    cur = { ...cur, levels: Math.max(1, Number(payload.levels) || 1) };
+  } else if (action === "setMode") {
+    cur = { ...cur, mode: payload.mode === "spiral" ? "spiral" : "repeat" };
+  } else return;
+  const legal = Number(state.plate.legalStalls) || Number(state.demand?.required) || 0;
+  const { ramp: synced } = applyPlateMeta(cur, state.plate, { legalStalls: legal });
+  state.ramps[index] = synced;
+  if (state.entranceMode === "integrated") syncIntegrated(synced);
+  rebuildLayout();
+  emit();
+}
+
+export function rampModuleInfo(ramp = selectedRamp()) {
+  if (!ramp || !state.plate) return null;
+  const cur = ensureModules(ramp, state.plate);
+  if (!Array.isArray(cur.modules) || !cur.modules.length) return null;   // 외부 회전형(옛 형태): 모듈 정보 없음
+  const legal = Number(state.plate.legalStalls) || Number(state.demand?.required) || 0;
+  const opts = { floorHeight: state.floorHeight || state.plate.floorHeight || 3.2, legalStalls: legal };
+  const plan = slopePlan(cur, opts);
+  const site = analyzeOnPlate(cur, state.plate, { ...opts, blocks: state.plate.blockRects || [] });
+  const chain = buildChain(cur);
+  return { ramp: cur, plan, site, chain, legacyEq: isLegacyEquivalent(cur, state.plate) };
+}
+
+/** (2026-11-29) 외부 U자·180° 램프: 들어가는 다리·나오는 다리 입구 위치(변 따라 t). 없으면 null. */
+function outerMouthT(ramp, kind) {
+  if (!ramp || !state.plate) return null;
+  const form = ramp.form || state.rampForm;
+  if ((ramp.placement || state.rampPlacement) !== "external" || !["outer9090", "outer180"].includes(form)) return null;
+  if (Array.isArray(ramp.modules) && ramp.modules.length) return null;
+  let sh = null;
+  try { sh = rampShape({ ...ramp, form, level: "ground" }, { ...state.plate, rampForm: form }); } catch (e) { return null; }
+  // (2026-11-29 사용자 요청) 출입구 표시는 지상 쪽 다리(경로 시작, h=0)에만 — 지하1층 쪽 다리에는 두지 않음
+  const want = "in";
+  const m = (sh && sh.mouths || []).find((mm) => mm.role === want && mm.lip);
+  if (!m) return null;
+  const ns = ramp.edge === "s" || ramp.edge === "n";
+  return Math.round((ns ? m.lip.x + m.lip.w / 2 : m.lip.y + m.lip.d / 2) * 1000) / 1000;
+}
+
+/** (2026-11-29) 외부 U자·180° 램프가 붙은 벽 길이 밖으로 삐져나가지 않게 t를 당긴다. */
+function clampOuterRamps() {
+  if (!state.plate) return;
+  state.ramps.forEach((ramp, i) => {
+    const form = ramp.form || state.rampForm;
+    if ((ramp.placement || state.rampPlacement) !== "external" || !["outer9090", "outer180"].includes(form)) return;
+    if (Array.isArray(ramp.modules) && ramp.modules.length) return;
+    let sh = null;
+    try { sh = rampShape({ ...ramp, form, level: "ground" }, { ...state.plate, rampForm: form }); } catch (e) { return; }
+    const pcs = (sh && sh.pieces && sh.pieces.length ? sh.pieces : [sh && sh.footprint]).filter(Boolean);
+    if (!pcs.length) return;
+    const ns = ramp.edge === "s" || ramp.edge === "n";
+    const lo = Math.min(...pcs.map((p) => (ns ? p.x : p.y)));
+    const hi = Math.max(...pcs.map((p) => (ns ? p.x + p.w : p.y + p.d)));
+    const along = ns ? state.plate.width : state.plate.depth;
+    let shift = 0;
+    if (hi - lo <= along) { if (lo < 0) shift = -lo; else if (hi > along) shift = along - hi; }
+    else shift = along / 2 - (lo + hi) / 2;   // 벽보다 넓으면 가운데에
+    // t는 엔진이 안에서 한 번 더 제한하므로, 실제로 그려진 램프의 가운데를 기준으로 옮긴다
+    if (Math.abs(shift) > 0.01) state.ramps[i] = { ...ramp, t: Math.round(((lo + hi) / 2 + shift) * 1000) / 1000 };
+  });
+}
+
+/** 램프에 붙은 출입구를 실제 입구 다리에 맞춰 둔다(state.openings를 고쳐서 돌려줌). */
+function alignedOpenings() {
+  clampOuterRamps();
+  state.openings.forEach((op, i) => {
+    if (!op.linkedRamp) return;
+    const ramp = state.ramps.find((r) => r.id === op.linkedRamp);
+    const t = outerMouthT(ramp, op.kind);
+    if (t != null && Math.abs((op.t ?? 0) - t) > 0.01) state.openings[i] = { ...op, edge: ramp.edge, t };
+  });
+  return state.openings;
 }
 
 function syncIntegrated(ramp) {
@@ -683,15 +2046,15 @@ function syncIntegrated(ramp) {
   if (existing.length >= 2) {
     existing.forEach((opening) => {
       opening.edge = ramp.edge;
-      opening.t = ramp.t;
+      opening.t = outerMouthT(ramp, opening.kind) ?? ramp.t;
       opening.width = width;
     });
     return;
   }
   state.openings = state.openings.filter((opening) => !opening.linkedRamp);
   state.openings.push(
-    clampOpening({ id: state.nextId++, kind: "in", edge: ramp.edge, t: ramp.t, width, linkedRamp: ramp.id }, state.plate),
-    clampOpening({ id: state.nextId++, kind: "out", edge: ramp.edge, t: ramp.t, width, linkedRamp: ramp.id }, state.plate),
+    clampOpening({ id: state.nextId++, kind: "in", edge: ramp.edge, t: outerMouthT(ramp, "in") ?? ramp.t, width, linkedRamp: ramp.id }, state.plate),
+    clampOpening({ id: state.nextId++, kind: "out", edge: ramp.edge, t: outerMouthT(ramp, "out") ?? ramp.t, width, linkedRamp: ramp.id }, state.plate),
   );
 }
 
@@ -712,17 +2075,21 @@ export function updateEntranceWidth(width) {
 
 export function updateRampSize(partial) {
   if (partial.width != null) state.rampWidth = partial.width;
-  if (partial.length != null) {
-    // 램프 길이는 층고로 고정(직선 17%·곡선 14%) — 입력값은 무시
-    partial = { ...partial, length: minStraightRampLength(state.floorHeight, rampTransitions({ legalStalls: state.plate.legalStalls })) };
-    state.rampLength = partial.length;
-  }
+  if (partial.length != null) state.rampLength = partial.length;
   const selected = selectedRamp() || state.ramps[0];
   if (selected) {
     const index = state.ramps.findIndex((item) => item.id === selected.id);
-    state.ramps[index] = clampOpening({ ...selected, ...partial, placement: state.rampPlacement }, state.plate);
-    state.ramps[index].placement = state.rampPlacement;
-    state.rampLength = state.ramps[index].length;
+    const merged = clampOpening({ ...selected, ...partial, placement: state.rampPlacement }, state.plate);
+    merged.placement = state.rampPlacement;
+    if (partial.length != null || partial.width != null) {
+      // 길이·폭 변경 시 legacy 기준으로 사슬을 다시 맞춘다
+      const base = { ...(merged.legacy || merged), ...partial, edge: merged.edge, t: merged.t, placement: merged.placement };
+      delete base.modules;
+      state.ramps[index] = ensureModules(base, state.plate);
+    } else {
+      state.ramps[index] = ensureModules(merged, state.plate);
+    }
+    state.rampLength = state.ramps[index].length || state.ramps[index].modules?.[0]?.length || state.rampLength;
     if (state.entranceMode === "integrated") syncIntegrated(state.ramps[index]);
     rebuildLayout();
   }
@@ -750,10 +2117,23 @@ export function removeSelection() {
     state.ramps = state.ramps.filter((item) => item.id !== id);
     state.openings = state.openings.filter((item) => item.linkedRamp !== id);
   }
-  if (state.selection.type === "core" && state.cores.length > 1) {
-    state.cores.splice(state.coreIndex, 1);
-    state.coreIndex = 0;
-    syncCore();
+  if (state.selection.type === "core") {
+    const core = state.cores[state.coreIndex];
+    if (core && core.kind === "stair") {
+      state.cores.splice(state.coreIndex, 1);
+      state.coreIndex = 0;
+      syncCore();
+    } else {
+      const buildingCores = state.cores.filter((c) => (c.kind || "building") !== "stair");
+      if (buildingCores.length > 1) {
+        if (core && core.buildingId != null) {
+          state.buildings = state.buildings.filter((b) => b.id !== core.buildingId);
+        }
+        state.cores.splice(state.coreIndex, 1);
+        state.coreIndex = 0;
+        syncCore();
+      }
+    }
   }
   state.selection = null;
   rebuildLayout();
@@ -761,7 +2141,7 @@ export function removeSelection() {
 }
 
 export function placeSplitExample() {
-  if (!state.plate || state.rampPlacement !== "external") return;
+  if (!state.plate) return;
   state.entranceMode = "separate";
   state.openings = [];
   const width = state.plate.width;
@@ -812,56 +2192,180 @@ function round1(value) {
   return Math.round(value * 10) / 10;
 }
 
+/** (2026-11-30) 결과 단계 수동 수정: 칸을 빼거나(칸 위 Shift+클릭) 뺀 칸을 되살림(빈 자리 Shift+클릭) */
+export function toggleStallAt(pt) {
+  const all = state.allStalls || state.stalls || [];
+  const inside = (st) => pt.x >= st.x && pt.x <= st.x + st.w && pt.y >= st.y && pt.y <= st.y + st.d;
+  const hitSt = all.find(inside);
+  if (!hitSt) return null;
+  const key = stallKey(hitSt);
+  const list = (state.removedStalls || []).slice();
+  const i = list.indexOf(key);
+  if (i >= 0) list.splice(i, 1); else list.push(key);
+  state.removedStalls = list;
+  const rm = new Set(list);
+  state.stalls = all.filter((st) => !rm.has(stallKey(st)));
+  emit();
+  return i >= 0 ? "restored" : "removed";
+}
+
 /**
- * 코어·램프를 끌어 놓은 뒤: 놓은 자리는 그대로 두고 6가지 배치를 다시 짜서 가장 좋은 안으로 바꾼다.
- * (끄는 동안에는 현재 배치만 다시 계산하고, 손을 뗄 때 한 번만 전체를 다시 짠다)
+ * (2026-11-30) 기둥·코어 고정 모드의 자동 코어 자리: 아무 칸이 아니라
+ * ① 벽에 붙은 칸(사이드·모서리) ② 평면이 충분히 크면 정중앙 칸만 후보로 두고,
+ * 실제 고정 엔진으로 대수를 세어 가장 많은(막다른 차로 없는) 자리를 고른다.
+ * 램프 구역과 겹치는 후보는 뺀다. 코어 크기는 그대로(칸과 0.5m 안쪽 차이면 칸 크기에 맞춤).
  */
-export function settleAfterDrag() {
-  if (!state.plate) return;
-  refreshVariants(true);
-  const best = Math.max(0, state.variants.findIndex((variant) => variant.recommended));
-  applyVariant(best);
-}
-
-// 대지 여유(공통·방향별)를 바꾸면 현재 평면에도 반영하고 램프 검사를 다시 한다.
-export function updateSiteMargins(common, perDir) {
-  if (common != null) state.siteMargin = common;
-  if (perDir) state.siteMargins = { ...state.siteMargins, ...perDir };
-  if (state.plate) {
-    state.plate.siteMargin = round1(state.siteMargin);
-    state.plate.siteMargins = state.siteMargins;
-    rebuildLayout();
+export function autoCoreCells(onlyIndex = null) {
+  if (!state.plate || state.siteType === "complex" || !(state.cores || []).length) return false;
+  const plate = { ...state.plate, gridOnly: true };
+  const { gx, gy } = coreGridLines(plate);
+  if (gx.length < 3 || gy.length < 3) return false;
+  const keep = rampKeepOut(state.ramps, plate);
+  const ov = (a, b) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 0.05 && Math.min(a.y + a.d, b.y + b.d) - Math.max(a.y, b.y) > 0.05;
+  const fitSize = (size, lines) => {
+    for (let i = 0; i + 1 < lines.length; i += 1) {
+      const c = lines[i + 1] - lines[i];
+      if (Math.abs(c - size) <= 0.5) return Math.round(c * 1000) / 1000;
+    }
+    return size;
+  };
+  const x0 = gx[0]; const x1 = gx[gx.length - 1]; const y0 = gy[0]; const y1 = gy[gy.length - 1];
+  const posOf = (lines, size, lo, hi) => {
+    const set = new Set();
+    lines.forEach((v) => { if (v + size <= hi + 0.01) set.add(Math.round(v * 1000) / 1000); });
+    set.add(Math.round((hi - size) * 1000) / 1000);
+    return [...set].filter((v) => v >= lo - 0.01);
+  };
+  const t0 = Date.now();
+  const prevN = globalThis.__fxN;
+  globalThis.__fxN = 4;
+  const placed = [];
+  let noLoop = false;
+  try {
+    state.cores.forEach((core, k) => {
+      if (onlyIndex != null && k !== onlyIndex) { placed[k] = core; return; }
+      const w0 = core.w; const d0 = core.d;
+      const spans = (lines, size0) => {
+        const out = [];
+        for (let i = 0; i < lines.length; i += 1) for (let k = 1; k <= 3 && i + k < lines.length; k += 1) {
+          const sp = lines[i + k] - lines[i];
+          // (2026-12-01) 벽 쪽 좁은 띠 칸(4m 안팎)도 후보 — 코어는 늘 칸에 꽉 맞춤(삐져나오지 않게)
+          if (sp >= Math.max(3.5, size0 * 0.6) - 1e-6 && sp <= size0 * 1.4 + 1e-6) out.push({ p: lines[i], s: Math.round(sp * 1000) / 1000 });
+        }
+        return out.length ? out : posOf(lines, fitSize(size0, lines), lines[0], lines[lines.length - 1]).map((p) => ({ p, s: fitSize(size0, lines) }));
+      };
+      const sx = spans(gx, w0); const sy = spans(gy, d0);
+      const bigEnough = (x1 - x0) >= w0 + 2 * 16 && (y1 - y0) >= d0 + 2 * 16;
+      const cx = (x0 + x1) / 2; const cy = (y0 + y1) / 2;
+      let center = null;
+      const cands = [];
+      sx.forEach(({ p: x, s: w }) => sy.forEach(({ p: y, s: d }) => {
+        const c = { ...core, x, y, w, d };
+        if (keep.some((r) => ov(c, r)) || placed.some((r) => ov(c, r))) return;
+        const side = x <= x0 + 0.05 || x + w >= x1 - 0.05 || y <= y0 + 0.05 || y + d >= y1 - 0.05;
+        if (side) cands.push(c);
+        const dist = Math.hypot(x + w / 2 - cx, y + d / 2 - cy);
+        if (!center || dist < center.dist) center = { c, dist };
+      }));
+      if (bigEnough && center) cands.push(center.c);
+      let best = null;
+      cands.forEach((c) => {
+        if (Date.now() - t0 > 8000 && best) return;   // 시간 상한
+        const cores = state.cores.map((o, j) => (j === k ? c : (placed[j] || o)));
+        let v = [];
+        try {
+          v = fixedGridVariants({
+            plate, cores, openings: alignedOpenings(), ramps: state.ramps, rampPlacement: state.rampPlacement,
+            entranceMode: state.entranceMode, circulation: state.circulation, lockRamp: Boolean(state.rampStartSet), lockCores: true,
+          }) || [];
+        } catch (e) { v = []; }
+        const ok = v.filter((r) => r.metrics && r.metrics.valid && !r.metrics.deadEnds);
+        const n = ok.length ? Math.max(...ok.map((r) => r.metrics.stalls || 0)) : -1;
+        // 같으면 모서리(두 벽에 붙음) 우선
+        const corner = ((c.x <= x0 + 0.05 || c.x + c.w >= x1 - 0.05) && (c.y <= y0 + 0.05 || c.y + c.d >= y1 - 0.05)) ? 0.5 : 0;
+        if (!best || n + corner > best.score) best = { score: n + corner, c, n };
+      });
+      if (!best || best.n < 0) noLoop = true;
+      placed[k] = best && best.n >= 0 ? best.c : core;
+    });
+  } finally {
+    globalThis.__fxN = prevN;
   }
-  emit();
-}
-
-// 배치안 옵션을 켜고 끄면 세 배치안을 다시 짜고, 보고 있던 종류(가로/세로/램프 위치)를 그대로 보여 준다.
-export function setVariantOption(key, on) {
-  state.variantOptions = { ...state.variantOptions, [key]: Boolean(on) };
-  if (!state.plate) { emit(); return; }
-  const kind = state.variants[state.variantIndex]?.kind;
-  const ramp = state.ramps[0];
-  refreshVariants(Boolean(ramp && ramp.offset != null));
-  let index = state.variants.findIndex((variant) => variant.kind === kind);
-  if (index < 0) index = Math.max(0, state.variants.findIndex((variant) => variant.recommended));
-  applyVariant(index);
-}
-
-// 코어 출입문 면: "auto"(차로와 가장 길게 맞닿은 면) 또는 n/s/e/w. 코어 자리는 그대로, 배치만 다시(장애인 칸 자리 등).
-export function setCoreDoor(face) {
-  const core = state.cores[state.coreIndex];
-  if (!core || !state.plate) return;
-  if (face === "auto") delete core.door; else core.door = face;
+  state.cores = state.cores.map((c, k) => ({ ...c, x: placed[k].x, y: placed[k].y, w: placed[k].w, d: placed[k].d }));
+  state.coreNoLoop = noLoop;
   syncCore();
-  rebuildLayout();
-  emit();
+  return true;
 }
 
-// 층별 층고: n개 층의 층고 목록(B1부터). 층별 입력이 없거나 모자라면 기본 층고/마지막 입력값.
-export function floorHeightList(n, plate = null) {
-  const src = plate ? plate.floorHeights : state.floorHeights;
-  const base = plate ? plate.floorHeight : state.floorHeight;
-  const out = [];
-  for (let i = 0; i < n; i += 1) out.push(src && src.length ? Number(src[Math.min(i, src.length - 1)]) || base : base);
-  return out;
+/** (2026-11-30) 외부 직선 램프가 대지 이격보다 길면 끝이 평면 안으로 들어와(내부 취급) 한 줄을 먹는다
+ *  → 형태가 자동/직선일 때만 바깥에서 꺾는 «90·직선·90»으로 바꿔 판 밖에 둔다. 사용자가 고른 형태는 그대로. */
+function fitExternalRampForm(ramp) {
+  if (!ramp) return;
+  // 외부일 때 자동으로 짠 사슬은 내부로 돌리면 원래(자동)로 되돌림
+  if (ramp.autoForm && state.rampPlacement !== "external") {
+    ramp.form = "auto";
+    delete ramp.autoForm;
+    ["modules", "x", "y", "heading", "legacy", "mixed"].forEach((k) => delete ramp[k]);
+    return;
+  }
+  if (state.rampPlacement !== "external" || !state.plate) return;
+  // (2026-12-01) 외부형 출입 램프: 출입구(지상 시작점)는 항상 대지 이격선 위. 거기서 외벽 쪽으로 곧장 직선.
+  //  · 이격이 필요한 길이보다 길면: 이격선→외벽 직선(완만해짐)
+  //  · 짧으면: 직선 그대로 평면 안까지 이어서 내려감, 평면 깊이가 모자라면 안에서 90° 꺾음
+  const plate = state.plate;
+  let base = null;
+  try {
+    const probe = { ...ramp, form: "auto", placement: "external" };
+    ["modules", "x", "y", "heading", "legacy", "mixed", "autoForm"].forEach((k) => delete probe[k]);
+    base = ensureModules(probe, plate);
+  } catch (e) { base = null; }
+  if (!base) return;
+  const Lneed = (base.modules || []).reduce((a, m) => a + (m.type === "straight" ? Number(m.length) || 0 : 0), 0) || 21.4;
+  const W = plate.width; const D = plate.depth;
+  const edge = ramp.edge || base.edge || "w";
+  const t = Number(ramp.t ?? base.t ?? 0);
+  const hin = { w: 0, e: 180, s: 90, n: 270 }[edge] ?? 0;
+  const rad = (h) => (h * Math.PI) / 180;
+  const u = { x: Math.round(Math.cos(rad(hin))), y: Math.round(Math.sin(rad(hin))) };
+  const P = { w: { x: 0, y: t }, e: { x: W, y: t }, s: { x: t, y: 0 }, n: { x: t, y: D } }[edge];
+  const margins = siteMarginsOf({ ...plate, siteMargin: plate.siteMargin ?? state.siteMargin, siteMargins: { ...(plate.siteMargins || {}), ...(state.siteMargins || {}) } });
+  const mEdge = Math.max(0, Number(margins[edge]) || 0);
+  const start = { x: Math.round((P.x - u.x * mEdge) * 1000) / 1000, y: Math.round((P.y - u.y * mEdge) * 1000) / 1000 };
+  const depthIn = edge === "w" || edge === "e" ? W : D;     // 외벽에서 안쪽으로 들어갈 수 있는 깊이
+  const along = edge === "w" || edge === "e" ? D : W;
+  const ZONE_IN = 6;   // 램프 끝 도착 구역
+  let width = Math.max(Number(base.width) || 6, 6);
+  const ir = Number(base.innerRadius) || 6;
+  let modules;
+  if (Lneed <= mEdge + 0.01) {
+    modules = [{ type: "straight", length: Math.round(mEdge * 10) / 10 }];
+  } else if (Lneed - mEdge + ZONE_IN <= depthIn) {
+    modules = [{ type: "straight", length: Math.round(Lneed * 10) / 10 }];
+  } else {
+    width = Math.max(width, 6.5);
+    const Rc = ir + width / 2;
+    const arc = (Math.PI / 2) * Rc;
+    const a = Math.max(0, Math.round((depthIn - Rc - width / 2 - 0.5) * 10) / 10);   // 안에서 꺾기 전 직선
+    const L1 = Math.round((mEdge + a) * 10) / 10;
+    const L2 = Math.max(3, Math.round((Lneed - L1 - arc * (0.14 / 0.17) + 1) * 10) / 10);
+    // 꺾는 쪽: 변을 따라 남은 길이가 긴 쪽
+    const roomPlus = along - t; const roomMinus = t;
+    const dirPlus = { w: "L", e: "R", s: "R", n: "L" }[edge];      // +t 방향으로 꺾는 회전
+    const dir = roomPlus >= roomMinus ? dirPlus : (dirPlus === "L" ? "R" : "L");
+    modules = [{ type: "straight", length: L1 }, { type: "turn", dir, radius: ir }, { type: "straight", length: L2 }];
+  }
+  const cand = { ...base, width, innerRadius: ir, form: "auto", placement: "external", x: start.x, y: start.y, heading: hin, modules };
+  delete cand.legacy; delete cand.mixed;
+  let m = null;
+  try { m = ensureModules(cand, plate); } catch (e) { m = null; }
+  if (!m) return;
+  Object.keys(ramp).forEach((k) => { if (!(k in m)) delete ramp[k]; });
+  Object.assign(ramp, m);
+  ramp.edge = edge; ramp.t = t;
+  ramp.autoForm = true;
+}
+
+/** 배치(내부/외부)를 바꾼 뒤 모든 램프 형태를 다시 맞춤 */
+export function refitRampForms() {
+  (state.ramps || []).forEach((r) => fitExternalRampForm(r));
 }

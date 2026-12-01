@@ -1,15 +1,13 @@
-import { outlineProblem } from "./outline.js?v=306";
-import { chargerRect } from "./stallMarks.js?v=306";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { CLEAR_HEIGHT, CURB_H, CURB_W, FLOOR_H, LINE_W, RAMP_INSET, WALL_T, rampFootprint, rampShape, minStraightRampLength, rampTransitions } from "./layout.js?v=306";
-// 층고는 입력값(state.plate.floorHeight)을 쓴다
-// 층별 층고: 지금 그리는 층의 층고(curH). 층마다 다르면 rebuild가 층마다 바꿔 넣는다.
-let curH = null;
-const floorH = () => curH || (state.plate && state.plate.floorHeight) || FLOOR_H;
-// 램프 높은 끝(도로 쪽)에서 평평하게 두는 비율 — 층고가 낮은 층은 도착 끝을 맞추고 위쪽을 평평하게
-let rampFlatFrac = 0;
-import { state, subscribe, summary, floorHeightList } from "./state.js?v=306";
+import {
+  CLEAR_HEIGHT, CURB_H, CURB_W, FLOOR_H, LINE_W, WALL_T,
+  coreInterior, coreInteriorOf, pickCoreDoorSide, rampFootprint, rampShape, rampsForLevel,
+  siteMarginsOf, stairCoreInterior,
+} from "./layout.js?v=489";
+import { analyzeOnPlate, rampMesh, slopePlan } from "./rampModules.js?v=489";
+import { isLegacyEquivalent, state, subscribe, summary } from "./state.js?v=489";
+import { chargerRect } from "./stallMarks.js?v=489";
 
 const DRAW_CAP = 12;
 let renderer;
@@ -25,12 +23,13 @@ export function mountScene(container) {
   scene = new THREE.Scene();
   scene.background = new THREE.Color("#ddd6cb");
   camera = new THREE.PerspectiveCamera(42, 1, 0.1, 800);
-  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.shadowMap.enabled = true;
   container.appendChild(renderer.domElement);
 
   controls = new OrbitControls(camera, renderer.domElement);
+  globalThis.__scene3d = { get camera() { return camera; }, get controls() { return controls; } };
   controls.enableDamping = true;
   controls.maxPolarAngle = Math.PI * 0.55;
   controls.mouseButtons = {
@@ -49,42 +48,113 @@ export function mountScene(container) {
   building = new THREE.Group();
   scene.add(building);
 
+  let lastSizeOk = false;
+  const paintOnce = () => {
+    if (!renderer || !scene || !camera) return;
+    controls.update();
+    renderer.render(scene, camera);
+  };
   const resize = () => {
     const rect = container.getBoundingClientRect();
-    camera.aspect = rect.width / Math.max(rect.height, 1);
+    // flex 자식이 잠시 0이면 부모 scene-view 크기로 폴백
+    const parent = container.parentElement;
+    const pref = parent && parent.getBoundingClientRect();
+    const w = Math.max(rect.width, pref?.width || 0, 2);
+    const h = Math.max(rect.height, pref?.height || 0, 2);
+    const ok = w > 4 && h > 4;
+    camera.aspect = w / Math.max(h, 1);
     camera.updateProjectionMatrix();
-    renderer.setSize(rect.width, rect.height, false);
+    // updateStyle=true: CSS 픽셀 크기도 맞춰 0×0 표시를 막는다
+    renderer.setSize(w, h, true);
+    renderer.domElement.style.width = `${w}px`;
+    renderer.domElement.style.height = `${h}px`;
+    renderer.domElement.style.display = "block";
+    lastSizeOk = ok;
+    return ok;
   };
-  new ResizeObserver(resize).observe(container);
+  const tryBuild = (attempt = 0) => {
+    if (state.resultTab !== "model") return;
+    const ok = resize();
+    if (!ok && attempt < 20) {
+      requestAnimationFrame(() => tryBuild(attempt + 1));
+      return;
+    }
+    try {
+      rebuild(sun);
+      paintOnce();
+    } catch (err) {
+      signature = ""; // 실패 시 재시도 가능하게
+      console.error("3D rebuild failed", err);
+      paintOnce();
+      const box = document.getElementById("step2-error");
+      if (box) {
+        box.hidden = false;
+        box.textContent = `3D 모델 생성 오류: ${err && err.message ? err.message : err}`;
+      }
+    }
+  };
+  new ResizeObserver(() => {
+    const wasOk = lastSizeOk;
+    const ok = resize();
+    // 0×0 → 실제 크기로 바뀌면 카메라를 다시 잡는다
+    if (ok && !wasOk && state.resultTab === "model") {
+      signature = "";
+      tryBuild(0);
+    } else if (ok) {
+      paintOnce();
+    }
+  }).observe(container);
   resize();
+  // 마운트 직후 빈 씬이라도 배경색이 보이게 한 프레임 그림 (회색 scene-root만 보이는 상태 방지)
+  renderer.setClearColor(0xddd6cb, 1);
+  paintOnce();
+
+  const sceneView = () => document.getElementById("scene-view");
+  const sceneVisible = () => {
+    const view = sceneView();
+    return Boolean(view && !view.hidden && state.resultTab === "model");
+  };
 
   subscribe(() => {
-    if (state.step !== 3) return;
-    requestAnimationFrame(() => {
-      resize();
-      rebuild(sun);
-    });
+    if (state.resultTab !== "model") return;
+    // 레이아웃 확정 후 빌드 (hidden→show 직후 0×0 방지)
+    requestAnimationFrame(() => requestAnimationFrame(() => tryBuild(0)));
   });
 
   const loop = () => {
     frame = requestAnimationFrame(loop);
-    if (!container.hidden && state.step === 3) {
+    if (sceneVisible()) {
       controls.update();
       renderer.render(scene, camera);
     }
   };
   loop();
 
-  document.getElementById("reset-camera").addEventListener("click", () => {
-    signature = "";
-    if (state.step === 3) rebuild(sun);
-  });
+  const resetBtn = document.getElementById("reset-camera");
+  if (resetBtn) {
+    resetBtn.addEventListener("click", () => {
+      signature = "";
+      tryBuild(0);
+    });
+  }
+
+  // open3d에서 강제 재빌드할 때 사용
+  return {
+    forceRebuild: () => { signature = ""; tryBuild(0); },
+    resize,
+    hasCanvas: () => Boolean(renderer?.domElement?.parentElement),
+    canvasSize: () => {
+      const el = renderer?.domElement;
+      if (!el) return { w: 0, h: 0 };
+      return { w: el.width || 0, h: el.height || 0 };
+    },
+  };
 }
 
 const paint = makePaint();
 
 function rebuild(sun) {
-  if (!state.plate) return;
+  if (!state.plate || !building || !camera || !controls) return;
   const info = summary();
   const floors = Math.max(1, info.floors);
   const drawn = Math.min(floors, DRAW_CAP);
@@ -92,8 +162,12 @@ function rebuild(sun) {
   const next = JSON.stringify({
     plate: state.plate,
     cores: state.cores,
+    buildings: state.buildings,
     openings: state.openings,
     ramps: state.ramps,
+    rampForm: state.rampForm,
+    lowerRampForm: state.lowerRampForm,
+    lowerRampMode: state.lowerRampMode,
     route: state.route,
     columns: state.columns.length,
     stalls: state.stalls.length,
@@ -101,15 +175,13 @@ function rebuild(sun) {
     floorView: state.floorView,
   });
   const keepCamera = signature === next;
-  signature = next;
   host = building;
   clearGroup(building);
 
   const plate = state.plate;
-  // 평면 좌표(x 동쪽, y 북쪽)를 3D(x, z)로 옮길 때 z = y로 두면 위에서 본 모습이 평면과 좌우(남북) 뒤집힌 거울상이 된다.
-  // 건물 전체를 z 방향으로 뒤집어(z = 깊이 - y) 평면과 같은 방향으로 맞춘다. (three.js는 음수 배율의 면 방향을 자동 처리)
-  building.scale.set(1, 1, -1);
-  building.position.set(0, 0, plate.depth);
+  // (2026-12-01) 평면(위=북, y 위로)과 같은 방향으로: 3D는 평면 y를 Z에 그대로 썼더니 위에서 보면 좌우가 뒤집혀 보였음
+  // → 깊이 방향을 거울로 뒤집어(Z' = D − Z) 평면과 같은 손잡이로 맞춤
+  if (plate) { building.scale.set(1, 1, -1); building.position.set(0, 0, plate.depth); }
   const concrete = standard("#d5d0c8", 0.86, paint.concrete);
   const columnMat = standard("#8d887f", 0.78, paint.concrete);
   const hazard = standard("#111", 0.6, paint.hazard);
@@ -117,61 +189,98 @@ function rebuild(sun) {
   const rampMat = standard("#8d8680", 0.7, paint.groove);
   rampMat.side = THREE.DoubleSide;
   const aisleMat = standard("#2f6b45", 0.42, paint.epoxy);
-  const stallMat = standard("#b7b4ae", 0.8);
+  const stallMats = {
+    general: standard("#b7b4ae", 0.8),
+    extended: standard("#86efac", 0.72),
+    disabled: standard("#3b82f6", 0.62),
+    eco: standard("#eab308", 0.7),
+    parallel: standard("#94a3b8", 0.7),
+  };
   const lineMat = standard("#f4f1ea", 0.4);
   const inMat = standard("#1f6b62", 0.45);
   const outMat = standard("#b5522a", 0.45);
 
   const levels = single ? [Math.max(0, Math.min(drawn - 1, state.floorView))] : [...Array(drawn).keys()];
-  const heights = floorHeightList(drawn, plate);
-  const perFloor = !!(plate.floorHeights && plate.floorHeights.length);
-  const bases = heights.map((_, k) => -heights.slice(1, k + 1).reduce((a, b) => a + b, 0));
-  const total = heights.slice(1).reduce((a, b) => a + b, 0);
   levels.forEach((level) => {
-    const base = single ? 0 : bases[level];
-    curH = heights[level];
-    // 이 층 램프에 필요한 길이 vs 실제(가장 높은 층고 기준) 길이 → 남는 만큼 위쪽 평탄
-    const need = minStraightRampLength(curH, rampTransitions(plate));
-    rampFlatFrac = perFloor ? Math.max(0, 1 - need / Math.max(need, (state.ramps[0] && state.ramps[0].length) || need)) : 0;
+    const base = single ? 0 : -level * FLOOR_H;
     const floor = new THREE.Group();
     building.add(floor);
     host = floor;
-    addSlab(plate, base, concrete);
-    addAisles(base, aisleMat);
-    addStallPads(base, stallMat);
-    host.add(stallLines(base, lineMat));
-    addArrows(base);
-    state.columns.forEach((column, index) => addColumn(column, index, base, columnMat, hazard));
-    addClearance(base);
-    state.cores.forEach((core) => addCore(core, coreMat, base));
-    state.ramps.forEach((ramp) => addRamp(ramp, rampMat, base, hazard));
-    if (level === 0) state.ramps.forEach((ramp) => addGroundApproach(ramp, base, rampMat));
-    addWalls(concrete, base);
-    addGates(base);
-    visibleOpenings().forEach((opening) => {
-      addThreshold(opening, opening.kind === "in" ? inMat : outMat, base);
-    });
-    addLabel(`B${level + 1}`, plate.width / 2, base + 1.2, -2.2, 6.4);
+    try {
+      addSlab(plate, base, concrete);
+      addAisles(base, aisleMat);
+      addStallPads(base, stallMats);
+      host.add(stallLines(base, lineMat));
+      addArrows(base);
+      state.columns.forEach((column, index) => addColumn(column, index, base, columnMat, hazard));
+      addClearance(base);
+      state.cores.forEach((core) => addCore(core, coreMat, base));
+      // B1(level 0): 지상→지하 진입 램프. B2+(level≥1): 층간 다른 경로(기본 alternate).
+      const levelRamps = rampsForLevel(
+        state.ramps,
+        plate,
+        level,
+        state.lowerRampMode || (plate && plate.lowerRampMode) || "alternate",
+        state.lowerRampOverrides,
+      );
+      levelRamps.forEach((ramp) => {
+        try {
+          if (ramp.modules?.length && !isLegacyEquivalent(ramp, plate)) {
+            addModuleRamp(ramp, rampMat, base, hazard, level);
+          } else {
+            addRamp(ramp, rampMat, base, hazard, level);
+          }
+        } catch (rampErr) {
+          console.warn("3D ramp skip", level, rampErr);
+        }
+      });
+      addSiteSetback(base);
+      addWalls(concrete, base);
+      // 입구·출구(부스·차단봉·문턱)는 지상에서 들어오는 맨 위층(B1)에만
+      if (level === 0) {
+        addGates(base);
+        state.openings.forEach((opening) => {
+          addThreshold(opening, opening.kind === "in" ? inMat : outMat, base);
+        });
+      }
+      addLabel(`B${level + 1}`, plate.width / 2, base + 1.2, -2.2, 6.4);
+    } catch (levelErr) {
+      console.warn("3D floor skip", level, levelErr);
+      addLabel(`B${level + 1}?`, plate.width / 2, base + 1.2, -2.2, 6.4);
+    }
   });
 
   host = building;
-  curH = heights[0];
-  rampFlatFrac = 0;
+  let towerH = 0;
   if (!single) {
     addGrade(plate);
-    addLabel("지상", plate.width / 2, floorH() + 1.2, -3);
+    addLabel("지상", plate.width / 2, FLOOR_H + 1.2, -3);
+    if (state.floorView === "all") towerH = addTowers();
   }
-  if (floors > drawn) addLabel(`외 ${floors - drawn}개 층`, plate.width + 8, -(total + heights[0]) / 2, plate.depth / 2);
-  curH = null;
+  if (floors > drawn) addLabel(`외 ${floors - drawn}개 층`, plate.width + 8, -drawn * FLOOR_H / 2, plate.depth / 2);
 
   const stack = single ? 1 : drawn;
   const rampReach = state.ramps.reduce((reach, ramp) => {
-    const box = rampFootprint(ramp, plate);
+    let box;
+    try {
+      const shape = rampShape(ramp, plate);
+      box = shape.footprint || rampFootprint(ramp, plate);
+    } catch (e) {
+      box = rampFootprint(ramp, plate);
+    }
+    if (!box || !Number.isFinite(box.x) || !Number.isFinite(box.y)) return reach;
     return Math.max(reach, Math.max(0, -box.x), Math.max(0, -box.y), Math.max(0, box.x + box.w - plate.width), Math.max(0, box.y + box.d - plate.depth));
   }, 0);
-  const span = Math.max(plate.width + rampReach, plate.depth + rampReach, stack * floorH());
+  const siteM = siteMarginsOf({
+    ...plate,
+    siteMargin: plate.siteMargin != null ? plate.siteMargin : state.siteMargin,
+    siteMargins: plate.siteMargins || state.siteMargins,
+  });
+  const marginReach = Math.max(siteM.n || 0, siteM.s || 0, siteM.e || 0, siteM.w || 0, rampReach);
+  let span = Math.max(plate.width + marginReach, plate.depth + marginReach, stack * FLOOR_H, towerH + FLOOR_H, 20);
+  if (!Number.isFinite(span) || span < 1) span = Math.max(plate.width || 40, plate.depth || 40, 20);
   sun.position.set(-plate.width * 0.2, span, plate.depth * 0.2);
-  sun.target.position.set(plate.width / 2, single ? 1 : -drawn * floorH() / 2, plate.depth / 2);
+  sun.target.position.set(plate.width / 2, single ? 1 : -drawn * FLOOR_H / 2, plate.depth / 2);
   sun.shadow.camera.left = -span;
   sun.shadow.camera.right = span * 1.4;
   sun.shadow.camera.top = span;
@@ -180,12 +289,53 @@ function rebuild(sun) {
   sun.shadow.camera.far = span * 4;
   sun.shadow.camera.updateProjectionMatrix();
 
+  // 대형 평면·다층에서 기본 far=800이면 모델이 잘려 빈 화면처럼 보인다
+  const camFar = Math.max(800, span * 8, 2000);
+  camera.near = 0.5;
+  camera.far = camFar;
+  camera.updateProjectionMatrix();
+
   if (!keepCamera) {
-    const center = new THREE.Vector3(plate.width / 2, single ? 1.2 : -((drawn - 1) * floorH()) / 2, plate.depth / 2);
-    camera.position.set(center.x + plate.width * 0.9, center.y + span * 0.42, center.z + plate.depth * 1.05);
-    controls.target.copy(center);
-    controls.update();
+    const center = new THREE.Vector3(plate.width / 2, single ? 1.2 : -((drawn - 1) * FLOOR_H) / 2, plate.depth / 2);
+    const dist = towerH > 0 ? 1.25 : 1;
+    const cx = center.x + plate.width * 0.9 * dist;
+    const cy = center.y + span * 0.42 * dist;
+    const cz = center.z + plate.depth * 1.05 * dist;
+    if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(cz)) {
+      camera.position.set(cx, cy, cz);
+      controls.target.copy(center);
+      controls.update();
+    }
   }
+  // 성공한 뒤에만 signature 고정 — 중간에 throw 나면 재시도 가능
+  signature = next;
+}
+
+/** 지상선 위 반투명 타워 매스. B1·전체 층 보기일 때만. 반환: 최고 타워 높이(m). */
+function addTowers() {
+  let maxH = 0;
+  const mat = new THREE.MeshStandardMaterial({
+    color: "#9aa7b5",
+    transparent: true,
+    opacity: 0.35,
+    depthWrite: false,
+    roughness: 0.9,
+    metalness: 0.02,
+  });
+  (state.buildings || []).forEach((b) => {
+    const core = (state.cores || []).find((c) => c.buildingId === b.id && (c.kind || "building") !== "stair");
+    if (!core || !b.tower) return;
+    const tw = b.tower;
+    const h = (b.floors || 1) * (b.floorHeight || 2.9);
+    maxH = Math.max(maxH, h);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(tw.w, h, tw.d), mat);
+    mesh.position.set(core.x + (tw.dx || 0) + tw.w / 2, FLOOR_H + h / 2, core.y + (tw.dy || 0) + tw.d / 2);
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    host.add(mesh);
+    addLabel(`${b.name} ${b.floors}F`, core.x + (tw.dx || 0) + tw.w / 2, FLOOR_H + h + 1.4, core.y + (tw.dy || 0) + tw.d / 2, 5);
+  });
+  return maxH;
 }
 
 function standard(color, roughness, map) {
@@ -194,15 +344,17 @@ function standard(color, roughness, map) {
 
 function addSlab(plate, base, material) {
   const shape = new THREE.Shape();
-  const outline = plate.outline && !outlineProblem(plate.outline) ? plate.outline : [[0, 0], [plate.width, 0], [plate.width, plate.depth], [0, plate.depth]];
-  outline.forEach(([x, y], i) => (i ? shape.lineTo(x, y) : shape.moveTo(x, y)));
-  shape.lineTo(outline[0][0], outline[0][1]);
-  curvedRampHoles(plate).forEach((poly) => {
-    const path = new THREE.Path();
-    poly.forEach((p, i) => (i ? path.lineTo(p.x, p.y) : path.moveTo(p.x, p.y)));
-    path.lineTo(poly[0].x, poly[0].y);
-    shape.holes.push(path);
-  });
+  let poly = (plate.polygon && plate.polygon.length >= 3)
+    ? plate.polygon
+    : [{ x: 0, y: 0 }, { x: plate.width, y: 0 }, { x: plate.width, y: plate.depth }, { x: 0, y: plate.depth }];
+  // 닫힘 점 중복 제거(ExtrudeGeometry 퇴화 방지)
+  if (poly.length > 1) {
+    const a = poly[0];
+    const b = poly[poly.length - 1];
+    if (Math.hypot(a.x - b.x, a.y - b.y) < 1e-6) poly = poly.slice(0, -1);
+  }
+  poly.forEach((p, i) => (i ? shape.lineTo(p.x, p.y) : shape.moveTo(p.x, p.y)));
+  shape.closePath();
   rampHoles(plate).forEach((hole) => {
     const path = new THREE.Path();
     path.moveTo(hole.x, hole.y);
@@ -212,7 +364,18 @@ function addSlab(plate, base, material) {
     path.lineTo(hole.x, hole.y);
     shape.holes.push(path);
   });
-  const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.28, bevelEnabled: false });
+  let geometry;
+  try {
+    geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.28, bevelEnabled: false });
+  } catch (e) {
+    // hole 퇴화 등으로 Extrude 실패 시 단순 박스 슬래브
+    geometry = new THREE.BoxGeometry(plate.width, 0.28, plate.depth);
+    const slab = new THREE.Mesh(geometry, material);
+    slab.position.set(plate.width / 2, base - 0.14, plate.depth / 2);
+    slab.receiveShadow = true;
+    host.add(slab);
+    return;
+  }
   geometry.rotateX(Math.PI / 2);
   const slab = new THREE.Mesh(geometry, material);
   slab.position.set(0, base, 0);
@@ -220,31 +383,30 @@ function addSlab(plate, base, material) {
   host.add(slab);
 }
 
-// 곡선 램프 자리의 슬래브 구멍. 조각끼리 변이 맞닿지 않게 살짝 줄인다.
-function curvedRampHoles(plate) {
-  const polys = [];
-  state.ramps.forEach((ramp) => {
-    const shape = rampShape(ramp, plate);
-    if (shape.kind !== "curved") return;
-    shape.polygons.forEach((poly) => {
-      const cx = poly.reduce((sum, p) => sum + p.x, 0) / poly.length;
-      const cy = poly.reduce((sum, p) => sum + p.y, 0) / poly.length;
-      const inner = poly.map((p) => {
-        const dx = p.x - cx;
-        const dy = p.y - cy;
-        const len = Math.hypot(dx, dy) || 1;
-        return { x: p.x - (dx / len) * 0.05, y: p.y - (dy / len) * 0.05 };
-      });
-      if (inner.every((p) => p.x > 0.2 && p.y > 0.2 && p.x < plate.width - 0.2 && p.y < plate.depth - 0.2)) polys.push(inner);
-    });
-  });
-  return polys;
-}
-
 function rampHoles(plate) {
   const holes = [];
   state.ramps.forEach((ramp) => {
-    if (rampShape(ramp, plate).kind === "curved") return;
+    if (ramp.modules?.length && !isLegacyEquivalent(ramp, plate)) {
+      const legal = Number(plate.legalStalls) || 0;
+      const site = analyzeOnPlate(ramp, plate, { legalStalls: legal, blocks: plate.blockRects || [] });
+      (site.block || []).forEach((b) => {
+        const x = Math.max(0.6, b.x);
+        const y = Math.max(0.6, b.y);
+        const x2 = Math.min(plate.width - 0.6, b.x + b.w);
+        const y2 = Math.min(plate.depth - 0.6, b.y + b.d);
+        if (x2 - x > 1.2 && y2 - y > 1.2) holes.push({ x, y, w: x2 - x, d: y2 - y });
+      });
+      if (!(site.block || []).length && site.openings?.[0]) {
+        const op = site.openings[0];
+        const mouth = 2.4;
+        const half = (op.width || ramp.width) / 2;
+        if (op.edge === "w") holes.push({ x: 0.6, y: op.t - half, w: mouth, d: op.width || ramp.width });
+        if (op.edge === "e") holes.push({ x: plate.width - 0.6 - mouth, y: op.t - half, w: mouth, d: op.width || ramp.width });
+        if (op.edge === "s") holes.push({ x: op.t - half, y: 0.6, w: op.width || ramp.width, d: mouth });
+        if (op.edge === "n") holes.push({ x: op.t - half, y: plate.depth - 0.6 - mouth, w: op.width || ramp.width, d: mouth });
+      }
+      return;
+    }
     const box = rampFootprint(ramp, plate);
     const x = Math.max(0.6, box.x);
     const y = Math.max(0.6, box.y);
@@ -296,72 +458,228 @@ function strip(group, geometry, material, x, y, z, sx, sz) {
 
 function addCore(core, material, base) {
   const t = WALL_T;
-  const h = floorH() - 0.05;
-  const face = core.doorFace || "s";
-  const gap = Math.min(1.1, (face === "n" || face === "s" ? core.w : core.d) * 0.34);
-  const frame = standard("#2b2a28", 0.5);
-  const doorMat = standard("#3d4a43", 0.55);
-  // 네 면 벽. 출입문 면은 가운데를 문 폭만큼 비우고 문틀·문짝을 단다.
-  const wall = (f) => {
-    const horizontal = f === "n" || f === "s";
-    const len = horizontal ? core.w : core.d;
-    const fixed = f === "n" ? core.y + core.d - t / 2 : f === "s" ? core.y + t / 2 : f === "e" ? core.x + core.w - t / 2 : core.x + t / 2;
-    const start = horizontal ? core.x : core.y;
-    const put = (a, l, thick, mat, height, inset = 0) => {
-      const inward = f === "n" || f === "e" ? -inset : inset;
-      if (horizontal) wallBox(start + a + l / 2, base, fixed + inward, l, thick, mat, height);
-      else wallBox(fixed + inward, base, start + a + l / 2, thick, l, mat, height);
-    };
-    if (f !== face) { put(0, len, t, material, h); return; }
-    const side = (len - gap) / 2;
-    if (side > 0.2) { put(0, side, t, material, h); put(len - side, side, t, material, h); }
-    put(side - 0.08, gap + 0.16, 0.08, frame, 2.15, 0.04);
-    put(side, gap * 0.46, 0.04, doorMat, 2.05, 0.08);
-    put(side + gap * 0.54, gap * 0.42, 0.04, doorMat, 2.05, 0.12);
-  };
-  ["n", "s", "e", "w"].forEach(wall);
-  wallBox(core.x + core.w * 0.34, base, core.y + core.d / 2, t, core.d - t * 2, material, h);
-  wallBox(core.x + core.w * 0.67, base, core.y + core.d / 2, t, core.d - t * 2, material, h);
-  const cabin = standard("#1c1c1c", 0.4);
-  wallBox(core.x + core.w * 0.17, base, core.y + core.d * 0.55, 0.9, 0.08, cabin, 2.1);
-  wallBox(core.x + core.w * 0.5, base, core.y + core.d * 0.55, 0.9, 0.08, cabin, 2.1);
-  addLabel("비상구", core.x + core.w / 2, base + h + 0.15, core.y + core.d / 2, 2.4);
+  const h = FLOOR_H - 0.05;
+  const doorSide = core.doorSide || pickCoreDoorSide(core, state.aisles, state.plate?.blockRects);
+  const interior = state.gridOnly !== false ? null : coreInteriorOf(core, state.aisles, state.plate?.blockRects);
+  const doorW = interior?.door
+    ? Math.max(interior.door.w, interior.door.d)
+    : Math.min(1.2, Math.min(core.w, core.d) * 0.34);
+
+  // 네 벽 — 출입문 면만 개구
+  const walls = [
+    { side: "n", x: core.x + core.w / 2, z: core.y + core.d - t / 2, sx: core.w, sz: t },
+    { side: "s", x: core.x + core.w / 2, z: core.y + t / 2, sx: core.w, sz: t },
+    { side: "w", x: core.x + t / 2, z: core.y + core.d / 2, sx: t, sz: core.d },
+    { side: "e", x: core.x + core.w - t / 2, z: core.y + core.d / 2, sx: t, sz: core.d },
+  ];
+  walls.forEach((w) => {
+    if (w.side !== doorSide) {
+      wallBox(w.x, base, w.z, w.sx, w.sz, material, h);
+      return;
+    }
+    // 출입문 개구: 좌우(또는 상하) 벽 조각
+    if (doorSide === "n" || doorSide === "s") {
+      const gap = Math.min(doorW, core.w * 0.4);
+      const left = (core.w - gap) / 2;
+      if (left > 0.15) {
+        wallBox(core.x + left / 2, base, w.z, left, t, material, h);
+        wallBox(core.x + core.w - left / 2, base, w.z, left, t, material, h);
+      }
+      const zDoor = doorSide === "s" ? core.y + 0.1 : core.y + core.d - 0.1;
+      const frame = standard("#2b2a28", 0.5);
+      const doorMat = standard("#3d4a43", 0.55);
+      wallBox(core.x + core.w / 2, base, zDoor, gap + 0.16, 0.08, frame, 2.15);
+      wallBox(core.x + core.w / 2 - gap * 0.22, base, zDoor + (doorSide === "s" ? 0.04 : -0.04), gap * 0.42, 0.04, doorMat, 2.05);
+      wallBox(core.x + core.w / 2 + gap * 0.22, base, zDoor + (doorSide === "s" ? 0.04 : -0.04), gap * 0.42, 0.04, doorMat, 2.05);
+    } else {
+      const gap = Math.min(doorW, core.d * 0.4);
+      const low = (core.d - gap) / 2;
+      if (low > 0.15) {
+        wallBox(w.x, base, core.y + low / 2, t, low, material, h);
+        wallBox(w.x, base, core.y + core.d - low / 2, t, low, material, h);
+      }
+      const xDoor = doorSide === "w" ? core.x + 0.1 : core.x + core.w - 0.1;
+      const frame = standard("#2b2a28", 0.5);
+      const doorMat = standard("#3d4a43", 0.55);
+      wallBox(xDoor, base, core.y + core.d / 2, 0.08, gap + 0.16, frame, 2.15);
+      wallBox(xDoor + (doorSide === "w" ? 0.04 : -0.04), base, core.y + core.d / 2 - gap * 0.22, 0.04, gap * 0.42, doorMat, 2.05);
+      wallBox(xDoor + (doorSide === "w" ? 0.04 : -0.04), base, core.y + core.d / 2 + gap * 0.22, 0.04, gap * 0.42, doorMat, 2.05);
+    }
+  });
+
+  const cabin = standard("#1c1c1c", 0.45);
+  const shaft = standard("#4b5563", 0.55);
+  const stairMat = standard("#94a3b8", 0.5);
+  (interior?.elevators || []).forEach((el) => {
+    wallBox(el.x + el.w / 2, base, el.y + el.d / 2, el.w, el.d, shaft, h * 0.98);
+    wallBox(el.x + el.w / 2, base, el.y + el.d / 2, Math.max(0.6, el.w - 0.35), Math.max(0.5, el.d - 0.35), cabin, 2.15);
+    addLabel(el.label || "EL", el.x + el.w / 2, base + h + 0.1, el.y + el.d / 2, 1.8);
+  });
+  (interior?.stairs || (interior?.stair ? [interior.stair] : [])).forEach((st) => {
+    wallBox(st.x + st.w / 2, base, st.y + st.d / 2, st.w, st.d, stairMat, 0.18);
+    const steps = 6;
+    for (let i = 0; i < steps; i += 1) {
+      const t0 = i / steps;
+      const t1 = (i + 1) / steps;
+      if (st.w >= st.d) {
+        wallBox(st.x + st.w * (t0 + t1) / 2, base + 0.12 + i * 0.22, st.y + st.d / 2, st.w / steps - 0.02, st.d * 0.9, stairMat, 0.2);
+      } else {
+        wallBox(st.x + st.w / 2, base + 0.12 + i * 0.22, st.y + st.d * (t0 + t1) / 2, st.w * 0.9, st.d / steps - 0.02, stairMat, 0.2);
+      }
+    }
+    addLabel("계단", st.x + st.w / 2, base + h + 0.1, st.y + st.d / 2, 1.8);
+  });
+  const labelText = core.kind === "stair" ? "피난계단" : "코어";
+  addLabel(labelText, core.x + core.w / 2, base + h + 0.2, core.y + core.d / 2, 2.2);
 }
 
-function addRamp(ramp, material, base, hazard) {
-  const shape = rampShape(ramp, state.plate);
-  if (shape.kind === "curved") {
-    addCurvedRamp(ramp, shape, material, base, hazard);
+function addRamp(ramp, material, base, hazard, level = 0) {
+  const plate = state.plate;
+  const shape = rampShape(ramp, plate);
+  const footprint = shape.footprint || rampFootprint(ramp, plate);
+  const H = FLOOR_H;
+  // path에 하강 h가 있으면 리본 메시로 그린다(곡선·원형·직선 공통).
+  const curved = shape.path && shape.path.length >= 2 && shape.path.some((p) => p.h != null)
+    && (shape.kind === "curved" || shape.kind === "spiral" || shape.outerKind || shape.externalCurve);
+  const hasPath = shape.path && shape.path.length >= 2 && shape.path.some((p) => p.h != null);
+  if (hasPath) {
+    addRampRibbon(shape, ramp, material, base, H);
+  } else {
+    addRampQuad(ramp, footprint, material, base, H);
+  }
+  // 곡선·외곽 램프는 AABB 연석이 부채꼴/상자 벽을 만들므로 경로 리본 치마만 쓴다.
+  if (!curved) addRampEdges(ramp, footprint, base, hazard);
+}
+
+/** 모듈 사슬 램프: rampMesh 삼각형을 BufferGeometry로. */
+function addModuleRamp(ramp, material, base, hazard, level = 0) {
+  const plate = state.plate;
+  const H = FLOOR_H;
+  // 외곽·곡선 형태는 legacy path 리본이 맞고, 직선 모듈 사슬로 그리면 팬/어긋난 메시가 된다.
+  const form = ramp.form || plate?.rampForm || "";
+  // 외곽·곡선 형태는 shape.path 리본이 정답. 직선 모듈 사슬로 그리면 어긋나거나 팬처럼 보인다.
+  const preferShape = form === "spiral" || form === "outer180" || form === "outer9090" || form === "curve90";
+  if (preferShape || isLegacyEquivalent(ramp, plate)) {
+    addRamp(ramp, material, base, hazard);
     return;
   }
-  const footprint = rampFootprint(ramp, state.plate);
-  const low = base + 0.12;
-  const high = base + floorH();
-  if (rampFlatFrac > 0.001) {
-    // 층고가 낮은 층: 높은 끝(도로 쪽)부터 평탄 → 경사, 아래층 도착 끝은 모든 층이 같은 자리
-    const f = rampFlatFrac;
-    const P = (u, v, h) => {
-      if (ramp.edge === "s") return [footprint.x + v * footprint.w, h, footprint.y + u * footprint.d];
-      if (ramp.edge === "n") return [footprint.x + v * footprint.w, h, footprint.y + footprint.d - u * footprint.d];
-      if (ramp.edge === "w") return [footprint.x + u * footprint.w, h, footprint.y + v * footprint.d];
-      return [footprint.x + footprint.w - u * footprint.w, h, footprint.y + v * footprint.d];
+  const legal = Number(plate.legalStalls) || Number(plate.stallRules?.legalStalls) || 0;
+  const plan = slopePlan(ramp, { floorHeight: H, legalStalls: legal });
+  // groundY: 이 층 슬래브 위가 램프 시작 높이. rampMesh는 top - k*H.
+  const groundY = base + H;
+  const mesh = rampMesh(ramp, plan, { floorHeight: H, groundY });
+  const mk = (coords, mat) => {
+    if (!coords || coords.length < 9) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(coords, 3));
+    geo.computeVertexNormals();
+    const m = new THREE.Mesh(geo, mat);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    host.add(m);
+  };
+  mk(mesh.surface, material);
+  mk(mesh.walls, standard("#6b6358", 0.75));
+  if (mesh.curbs?.length) {
+    // curbs는 사각형 링 좌표 — 간단히 연석 박스로 대체하지 않고 면으로
+    mk(mesh.curbs, hazard || standard("#c4a035", 0.6));
+  }
+  // 외부 연결 개구부는 addWalls cuts가 edge/t를 씀(applyPlateMeta로 맞춤)
+}
+
+/**
+ * 중심선 path(x,y,h)를 따라 폭·두께 있는 경사 리본.
+ * 구간마다 독립 법선으로 삼각형을 붙이면 곡선에서 부채꼴 팬이 생기므로,
+ * 접선 평균 오프셋 + 공유 정점 + 슬래브 두께로 통로처럼 그린다.
+ */
+function addRampRibbon(shape, ramp, material, base, H) {
+  const raw = shape.path || [];
+  // XY 중복·극소 구간 제거(수직으로만 떨어지는 끝점 포함)
+  const path = [];
+  raw.forEach((p) => {
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return;
+    const prev = path[path.length - 1];
+    if (prev && Math.hypot(p.x - prev.x, p.y - prev.y) < 0.08) {
+      // 같은 자리 높이만 갱신
+      if (p.h != null) prev.h = p.h;
+      return;
+    }
+    path.push({ x: p.x, y: p.y, h: p.h == null ? (prev ? prev.h : 0) : p.h });
+  });
+  if (path.length < 2) return;
+
+  const laneW = Number(shape.width) || Number(ramp.width) || 6;
+  const half = Math.min(Math.max(laneW, 6) / 2, 4.0); // 차로 폭의 절반, 곡선 안쪽이 접히지 않게 상한
+  const thick = 0.22;
+  const wallH = 0.55;
+
+  // 각 점에서 접선→수평 법선 (끝점은 이웃 한쪽)
+  const frames = path.map((p, i) => {
+    const a = path[Math.max(0, i - 1)];
+    const b = path[Math.min(path.length - 1, i + 1)];
+    let tx = b.x - a.x;
+    let tz = b.y - a.y;
+    let len = Math.hypot(tx, tz);
+    if (len < 1e-6) {
+      const j = Math.min(path.length - 1, i + 1);
+      const k = Math.max(0, i - 1);
+      tx = path[j].x - path[k].x;
+      tz = path[j].y - path[k].y;
+      len = Math.hypot(tx, tz) || 1;
+    }
+    tx /= len;
+    tz /= len;
+    const y = base + H - Math.max(0, Math.min(H, Number(p.h) || 0));
+    return {
+      cx: p.x,
+      cz: p.y,
+      y,
+      nx: -tz,
+      nz: tx,
     };
-    const quads = [[0, f, high, high], [f, 1, high, low]];
-    const arr = [];
-    quads.forEach(([u0, u1, h0, h1]) => {
-      const a = P(u0, 0, h0); const b = P(u0, 1, h0); const c = P(u1, 1, h1); const d = P(u1, 0, h1);
-      arr.push(...a, ...b, ...c, ...a, ...c, ...d);
-    });
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(arr), 3));
-    geometry.computeVertexNormals();
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    host.add(mesh);
-    addRampEdges(ramp, footprint, base, hazard);
-    return;
+  });
+
+  const positions = [];
+  const pushTri = (a, b, c) => {
+    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+  };
+  const left = (f) => [f.cx + f.nx * half, f.y, f.cz + f.nz * half];
+  const right = (f) => [f.cx - f.nx * half, f.y, f.cz - f.nz * half];
+  const down = (v) => [v[0], v[1] - thick, v[2]];
+  const up = (v, h) => [v[0], v[1] + h, v[2]];
+
+  for (let i = 0; i < frames.length - 1; i += 1) {
+    const f0 = frames[i];
+    const f1 = frames[i + 1];
+    const l0 = left(f0);
+    const r0 = right(f0);
+    const l1 = left(f1);
+    const r1 = right(f1);
+    // 윗면
+    pushTri(l0, r0, r1);
+    pushTri(l0, r1, l1);
+    // 아랫면(두께)
+    pushTri(down(r0), down(l0), down(l1));
+    pushTri(down(r0), down(l1), down(r1));
+    // 측면 치마(얇은 벽) — AABB 연석 대신 경로를 따라감
+    pushTri(l0, l1, up(l1, wallH));
+    pushTri(l0, up(l1, wallH), up(l0, wallH));
+    pushTri(r1, r0, up(r0, wallH));
+    pushTri(r1, up(r0, wallH), up(r1, wallH));
   }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geometry.computeVertexNormals();
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  host.add(mesh);
+}
+
+function addRampQuad(ramp, footprint, material, base, H) {
+  const low = base + 0.12;
+  const high = base + H;
   let corners;
   if (ramp.edge === "s") {
     corners = [
@@ -403,45 +721,73 @@ function addRamp(ramp, material, base, hazard) {
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   host.add(mesh);
-  addRampEdges(ramp, footprint, base, hazard);
+}
+
+/** 대지 이격 경계(점선) — 결과 3D에서도 이격이 보이게 */
+function addSiteSetback(base) {
+  const plate = state.plate;
+  if (!plate) return;
+  // (2026-12-01) 평면과 같게: 방향마다 직접 넣은 이격만 그림
+  const ent = state.siteMargins || {};
+  const has = (k) => ent[k] != null && ent[k] !== "" && Number.isFinite(Number(ent[k])) && Number(ent[k]) > 0.05;
+  if (!["n", "s", "e", "w"].some(has)) return;
+  const m = { n: has("n") ? Number(ent.n) : 0, s: has("s") ? Number(ent.s) : 0, e: has("e") ? Number(ent.e) : 0, w: has("w") ? Number(ent.w) : 0 };
+  const y = base + 0.08;
+  const W = plate.width; const D = plate.depth;
+  const segs = [];
+  if (has("s")) segs.push([[-m.w, -m.s], [W + m.e, -m.s]]);
+  if (has("n")) segs.push([[-m.w, D + m.n], [W + m.e, D + m.n]]);
+  if (has("w")) segs.push([[-m.w, -m.s], [-m.w, D + m.n]]);
+  if (has("e")) segs.push([[W + m.e, -m.s], [W + m.e, D + m.n]]);
+  const mat = new THREE.LineDashedMaterial({ color: 0x64748b, dashSize: 1.6, gapSize: 1.0, linewidth: 1 });
+  segs.forEach(([p0, p1]) => {
+    const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(p0[0], y, p0[1]), new THREE.Vector3(p1[0], y, p1[1])]);
+    const line = new THREE.Line(geo, mat);
+    line.computeLineDistances();
+    host.add(line);
+  });
+  if (has("s")) addLabel(`대지 이격 ${m.s}m`, W / 2, base + 0.55, -m.s - 1.2, 10);
+  if (has("n")) addLabel(`대지 이격 ${m.n}m`, W / 2, base + 0.55, D + m.n + 1.2, 10);
+  if (has("w")) addLabel(`대지 이격 ${m.w}m`, -m.w - 1.2, base + 0.55, D / 2, 10);
+  if (has("e")) addLabel(`대지 이격 ${m.e}m`, W + m.e + 1.2, base + 0.55, D / 2, 10);
 }
 
 function addWalls(material, base) {
   const plate = state.plate;
+  const poly = (plate.polygon && plate.polygon.length >= 3)
+    ? plate.polygon
+    : null;
+  const isRect = !poly || (poly.length === 4
+    && Math.abs(poly[0].x) < 1e-6 && Math.abs(poly[0].y) < 1e-6
+    && Math.abs(poly[2].x - plate.width) < 1e-6 && Math.abs(poly[2].y - plate.depth) < 1e-6);
+  if (!isRect && poly) {
+    // 다각형 외벽: 각 변을 얇은 박스로 근사(개구 절단은 사각형 평면에서만)
+    for (let i = 0; i < poly.length; i += 1) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 0.05) continue;
+      const cx = (a.x + b.x) / 2;
+      const cz = (a.y + b.y) / 2;
+      const ang = Math.atan2(dy, dx);
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(len, 1.15, 0.24),
+        material,
+      );
+      mesh.position.set(cx, base + 1.15 / 2, cz);
+      mesh.rotation.y = -ang;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      host.add(mesh);
+    }
+    return;
+  }
   const cuts = { s: [], n: [], w: [], e: [] };
   state.openings.concat(state.ramps).forEach((item) => {
     cuts[item.edge].push({ start: item.t - item.width / 2, end: item.t + item.width / 2 });
   });
-  if (plate.outline && !outlineProblem(plate.outline)) {
-    // 외곽 다각형: 변마다 벽. 감싸는 직사각형 변 위에 놓인 변은 출입구·램프 자리를 비운다.
-    const pts = plate.outline;
-    pts.forEach((p, i) => {
-      const q = pts[(i + 1) % pts.length];
-      const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
-      if (len < 0.05) return;
-      const onEdge = Math.abs(p[1]) < 0.01 && Math.abs(q[1]) < 0.01 ? "s" : Math.abs(p[1] - plate.depth) < 0.01 && Math.abs(q[1] - plate.depth) < 0.01 ? "n"
-        : Math.abs(p[0]) < 0.01 && Math.abs(q[0]) < 0.01 ? "w" : Math.abs(p[0] - plate.width) < 0.01 && Math.abs(q[0] - plate.width) < 0.01 ? "e" : null;
-      if (onEdge) {
-        const horizontal = onEdge === "s" || onEdge === "n";
-        const a0 = horizontal ? Math.min(p[0], q[0]) : Math.min(p[1], q[1]);
-        const a1 = horizontal ? Math.max(p[0], q[0]) : Math.max(p[1], q[1]);
-        segments(a1 - a0, cuts[onEdge].map((c) => ({ start: c.start - a0, end: c.end - a0 }))).forEach(([a, b]) => {
-          const m = a0 + (a + b) / 2;
-          if (onEdge === "s") wallBox(m, base, 0.12, b - a, 0.24, material, 1.15);
-          if (onEdge === "n") wallBox(m, base, plate.depth - 0.12, b - a, 0.24, material, 1.15);
-          if (onEdge === "w") wallBox(0.12, base, m, 0.24, b - a, material, 1.15);
-          if (onEdge === "e") wallBox(plate.width - 0.12, base, m, 0.24, b - a, material, 1.15);
-        });
-        return;
-      }
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(len, 1.15, 0.24), material);
-      wall.position.set((p[0] + q[0]) / 2, base + 0.575, (p[1] + q[1]) / 2);
-      wall.rotation.y = -Math.atan2(q[1] - p[1], q[0] - p[0]);
-      wall.castShadow = true;
-      host.add(wall);
-    });
-    return;
-  }
   segments(plate.width, cuts.s).forEach(([a, b]) => wallBox((a + b) / 2, base, 0.12, b - a, 0.24, material, 1.15));
   segments(plate.width, cuts.n).forEach(([a, b]) => wallBox((a + b) / 2, base, plate.depth - 0.12, b - a, 0.24, material, 1.15));
   segments(plate.depth, cuts.w).forEach(([a, b]) => wallBox(0.12, base, (a + b) / 2, 0.24, b - a, material, 1.15));
@@ -459,7 +805,7 @@ function addThreshold(opening, material, base) {
 }
 
 function addGrade(plate) {
-  const y = floorH();
+  const y = FLOOR_H;
   const points = [
     new THREE.Vector3(0, y, 0),
     new THREE.Vector3(plate.width, y, 0),
@@ -521,52 +867,27 @@ function segments(length, cuts) {
   return spans;
 }
 
-let disabledMat = null;
-let extendedMat = null;
-let ecoMat = null;
-let parallelMat = null;
-function stallMaterial(stall, fallback) {
-  // 장애인전용은 파란 바닥, 확장형은 연한 초록 바닥(평면도 색과 맞춤)
-  if (stall.type === "disabled") {
-    if (!disabledMat) disabledMat = standard("#3d6fb6", 0.8);
-    return disabledMat;
-  }
-  if (stall.type === "parallel") {
-    if (!parallelMat) parallelMat = standard("#a99bc4", 0.8);
-    return parallelMat;
-  }
-  if (stall.eco) {
-    if (!ecoMat) ecoMat = standard("#d8bf4f", 0.8);
-    return ecoMat;
-  }
-  if (stall.type === "extended") {
-    if (!extendedMat) extendedMat = standard("#9cc39a", 0.8);
-    return extendedMat;
-  }
-  return fallback;
+function stallTypeOf(stall) {
+  if (!stall) return "general";
+  if (stall.parallel || stall.type === "parallel") return "parallel";
+  return stall.type || "general";
 }
 
-let chargerBody = null;
-let chargerPanel = null;
-function chargerMat() { if (!chargerBody) chargerBody = standard("#2b2a28", 0.5); return chargerBody; }
-function chargerPanelMat() { if (!chargerPanel) chargerPanel = standard("#f2c230", 0.4); return chargerPanel; }
-
-function addStallPads(base, material) {
+function addStallPads(base, materials) {
+  const fallback = materials.general || standard("#b7b4ae", 0.8);
   state.stalls.forEach((stall) => {
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(stall.w - 0.04, 0.02, stall.d - 0.04), stallMaterial(stall, material));
+    const mat = materials[stallTypeOf(stall)] || fallback;
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(stall.w - 0.04, 0.02, stall.d - 0.04), mat);
     pad.position.set(stall.x + stall.w / 2, base + 0.03, stall.y + stall.d / 2);
     pad.receiveShadow = true;
     host.add(pad);
-    if (stall.eco) {
-      // 전기차 충전기: 칸 뒤쪽 가운데, 높이 1.4m 기둥형(짙은 몸체 + 노란 화면)
+    if (stallTypeOf(stall) === "eco") {
+      // 전기차 충전기(높이 1.4m)
       const r = chargerRect(stall);
-      const body = new THREE.Mesh(new THREE.BoxGeometry(r.w, 1.4, r.d), chargerMat());
-      body.position.set(r.x + r.w / 2, base + 0.7, r.y + r.d / 2);
-      body.castShadow = true;
-      host.add(body);
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(r.w * 0.7 + 0.02, 0.35, r.d * 0.7 + 0.02), chargerPanelMat());
-      panel.position.set(r.x + r.w / 2, base + 1.1, r.y + r.d / 2);
-      host.add(panel);
+      const box = new THREE.Mesh(new THREE.BoxGeometry(r.w, 1.4, r.d), standard("#1f2937", 0.5));
+      box.position.set(r.x + r.w / 2, base + 0.7, r.y + r.d / 2);
+      box.castShadow = true;
+      host.add(box);
     }
   });
   if (!state.debugColumns) return;
@@ -589,8 +910,8 @@ function addClearance(base) {
 }
 
 function addColumn(column, index, base, concrete, hazard) {
-  const mesh = new THREE.Mesh(new THREE.BoxGeometry(column.w, floorH() - 1, column.d), concrete);
-  mesh.position.set(column.x + column.w / 2, base + 1 + (floorH() - 1) / 2, column.y + column.d / 2);
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(column.w, FLOOR_H - 1, column.d), concrete);
+  mesh.position.set(column.x + column.w / 2, base + 1 + (FLOOR_H - 1) / 2, column.y + column.d / 2);
   mesh.castShadow = true;
   host.add(mesh);
   const band = new THREE.Mesh(new THREE.BoxGeometry(column.w + 0.02, 1, column.d + 0.02), hazard);
@@ -604,7 +925,6 @@ function addArrows(base) {
   const drives = state.drives || [];
   const material = standard("#f7f4ee", 0.35);
   drives.forEach((segment) => {
-    if (segment.onRamp) return; // 경사면 위라 3D에서는 생략(램프 자체가 방향을 보여 줌)
     const dx = segment.x2 - segment.x1;
     const dy = segment.y2 - segment.y1;
     const length = Math.hypot(dx, dy);
@@ -622,10 +942,9 @@ function addArrows(base) {
 
 function addGates(base) {
   const used = new Set();
-  const shown = visibleOpenings();
-  shown.forEach((opening, index) => {
+  state.openings.forEach((opening, index) => {
     if (used.has(index)) return;
-    const twin = shown.findIndex((other, otherIndex) => otherIndex !== index && other.edge === opening.edge && Math.abs(other.t - opening.t) < 1.2);
+    const twin = state.openings.findIndex((other, otherIndex) => otherIndex !== index && other.edge === opening.edge && Math.abs(other.t - opening.t) < 1.2);
     if (twin >= 0) used.add(twin);
     const label = twin >= 0 ? "입구·출구" : opening.kind === "in" ? "입구" : "출구";
     const spot = gatePoint(opening);
@@ -652,92 +971,17 @@ function gatePoint(opening) {
   return { x: plate.width - 1.2, z: opening.t, boothX: plate.width - 1.6, boothZ: opening.t - opening.width / 2 + 0.8 };
 }
 
-/** 내부형 램프: 지상에서 도로 → 경사 시작(외벽에서 11m)까지 평지 진입로. 맨 위층에만 그린다. */
-function addGroundApproach(ramp, base, material) {
-  if ((ramp.placement || "internal") !== "internal") return;
-  const plate = state.plate;
-  const fp = rampFootprint(ramp, plate);
-  const k = ramp.edge === "w" ? fp.x : ramp.edge === "e" ? plate.width - fp.x - fp.w : ramp.edge === "s" ? fp.y : plate.depth - fp.y - fp.d;
-  const y = base + floorH() + 0.02;
-  const w = ramp.width;
-  let box;
-  if (ramp.edge === "w") box = { x: 0, z: ramp.t - w / 2, sx: k, sz: w };
-  else if (ramp.edge === "e") box = { x: plate.width - k, z: ramp.t - w / 2, sx: k, sz: w };
-  else if (ramp.edge === "s") box = { x: ramp.t - w / 2, z: 0, sx: w, sz: k };
-  else box = { x: ramp.t - w / 2, z: plate.depth - k, sx: w, sz: k };
-  const mesh = new THREE.Mesh(new THREE.BoxGeometry(box.sx, 0.06, box.sz), material);
-  mesh.position.set(box.x + box.sx / 2, y, box.z + box.sz / 2);
-  mesh.receiveShadow = true;
-  host.add(mesh);
-}
-
-/** 곡선 램프: 중심선을 따라 폭만큼 펼친 경사면 + 양쪽 벽. 높이는 구간별 경사로 계산한 값(h)을 쓴다. */
-function addCurvedRamp(ramp, shape, material, base, hazard) {
-  const high = base + floorH();
-  const low = base + 0.12;
-  const half = ramp.width / 2;
-  const path = shape.path;
-  const heightAt = (p) => high - (high - low) * Math.min(1, (p.h || 0) / floorH());
-  const sides = path.map((p, i) => {
-    const a = path[Math.max(0, i - 1)];
-    const b = path[Math.min(path.length - 1, i + 1)];
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const len = Math.hypot(dx, dy) || 1;
-    const nx = -dy / len;
-    const ny = dx / len;
-    const y = heightAt(p);
-    return { l: [p.x + nx * half, y, p.y + ny * half], r: [p.x - nx * half, y, p.y - ny * half] };
-  });
-  const surface = [];
-  const wallL = [];
-  const wallR = [];
-  for (let i = 0; i < sides.length - 1; i += 1) {
-    const s0 = sides[i];
-    const s1 = sides[i + 1];
-    surface.push(...s0.l, ...s0.r, ...s1.r, ...s0.l, ...s1.r, ...s1.l);
-    const up = (v) => [v[0], v[1] + 0.9, v[2]];
-    wallL.push(...s0.l, ...s1.l, ...up(s1.l), ...s0.l, ...up(s1.l), ...up(s0.l));
-    wallR.push(...s0.r, ...s1.r, ...up(s1.r), ...s0.r, ...up(s1.r), ...up(s0.r));
-  }
-  const mesh = (positions, mat) => {
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(positions), 3));
-    geometry.computeVertexNormals();
-    const item = new THREE.Mesh(geometry, mat);
-    item.castShadow = true;
-    item.receiveShadow = true;
-    host.add(item);
-  };
-  const wall = standard("#c8c2b8", 0.75);
-  wall.side = THREE.DoubleSide;
-  const surfaceMat = material.clone();
-  surfaceMat.side = THREE.DoubleSide;
-  mesh(surface, surfaceMat);
-  mesh(wallL, wall);
-  mesh(wallR, wall);
-  if (state.openings.some((opening) => opening.edge === ramp.edge && Math.abs(opening.t - ramp.t) < 1)) return;
-  const footprint = shape.pieces[0];
-  const alongX = ramp.edge === "n" || ramp.edge === "s";
-  const outer = gatePoint({ ...ramp });
-  const bar = new THREE.Mesh(new THREE.BoxGeometry(alongX ? footprint.w : 0.12, 0.16, alongX ? 0.12 : footprint.d), hazard);
-  bar.position.set(outer.x, base + CLEAR_HEIGHT, outer.z);
-  host.add(bar);
-}
-
 function addRampEdges(ramp, footprint, base, hazard) {
   const curb = standard("#d8d4cc", 0.7);
   const wall = standard("#c8c2b8", 0.75);
   const low = base + 0.12;
-  const high = base + floorH();
+  const high = base + FLOOR_H;
   const outerHigh = ramp.edge === "s" || ramp.edge === "w";
   const samples = 10;
   const alongX = ramp.edge === "n" || ramp.edge === "s";
   for (let index = 0; index < samples; index += 1) {
     const t = (index + 0.5) / samples;
-    const u = outerHigh ? t : 1 - t;   // 높은 끝에서 0
-    const f = rampFlatFrac;
-    const height = u <= f ? high : high - (high - low) * ((u - f) / Math.max(1e-6, 1 - f));
+    const height = (outerHigh ? high : low) + ((outerHigh ? low : high) - (outerHigh ? high : low)) * t;
     if (alongX) {
       const z = footprint.y + footprint.d * t;
       slopedPiece(footprint.x + CURB_W / 2, height, z, CURB_W, footprint.d / samples, CURB_H, curb);
@@ -752,6 +996,7 @@ function addRampEdges(ramp, footprint, base, hazard) {
       slopedPiece(x, height, footprint.y + footprint.d - 0.18, footprint.w / samples, 0.16, 0.9, wall);
     }
   }
+  if (level > 0) return;   // 램프 입구 차단봉도 맨 위층만
   if (state.openings.some((opening) => opening.edge === ramp.edge && Math.abs(opening.t - ramp.t) < 1)) return;
   const outer = gatePoint({ ...ramp, width: ramp.width, t: ramp.t, edge: ramp.edge });
   const bar = new THREE.Mesh(new THREE.BoxGeometry(alongX ? footprint.w : 0.12, 0.16, alongX ? 0.12 : footprint.d), hazard);
@@ -836,9 +1081,4 @@ function clearGroup(group) {
   geometries.forEach((item) => item.dispose());
   materials.forEach((item) => item.dispose());
   group.clear();
-}
-
-// 내부 램프와 묶인 출입구는 벽에 표시하지 않는다(차는 벽이 아니라 램프로 드나든다).
-function visibleOpenings() {
-  return state.openings.filter((opening) => !(opening.linkedRamp && state.ramps.some((ramp) => ramp.id === opening.linkedRamp && (ramp.placement || "internal") !== "external")));
 }
