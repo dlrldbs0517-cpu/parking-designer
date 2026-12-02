@@ -1,21 +1,21 @@
 const stairsOf = (it) => (it ? (it.stairs || (it.stair ? [it.stair] : [])) : []);
-import { chargerRect, boltPoints } from "./stallMarks.js?v=489";
+import { chargerRect, boltPoints } from "./stallMarks.js?v=496";
 import {
   coreInterior, edgePoint, pickCoreDoorSide, pickEdge, rampFootprint, rampShape,
   rampsForLevel, siteMarginsOf, stairCoreInterior, coreInteriorOf, rampOutsidePlate, coreGridLines, rampKeepOut,
-} from "./layout.js?v=489";
+} from "./layout.js?v=496";
 import {
   analyzeOnPlate, buildChain, slopePlan, usesModuleLayout,
-} from "./rampModules.js?v=489";
+} from "./rampModules.js?v=496";
 import {
   polygonFromPlate, snapPoint, edgeLengths, polygonArea,
-} from "./polygon.js?v=489";
+} from "./polygon.js?v=496";
 import {
   emit, moveLowerRamp, moveOpening, moveRamp, moveRampFree, placeOpening, placeRamp,
   selectCore, selectItem, setParkPolygon, state, subscribe, summary, updateCore,
   toggleStallAt,
-} from "./state.js?v=489";
-import { floorRampSymbols } from "./rampCut.js?v=489";
+} from "./state.js?v=496";
+import { floorRampSymbols } from "./rampCut.js?v=496";
 
 const camera = { x: 0, y: 0, scale: 12 };
 let fittedKey = "";
@@ -839,7 +839,16 @@ export function mountPlan(canvas) {
     if (drag.mode === "coreResize") {
       const { gx, gy } = coreGridLines(state.plate);
       const o = drag.orig; const MIN = 3.5;
-      const nearest = (lines, v, ok) => lines.filter(ok).reduce((b, l) => (b == null || Math.abs(l - v) < Math.abs(b - v) ? l : b), null);
+      // (2026-12-02) 기둥 줄 가까이(0.6m)면 줄에 붙고, 아니면 0.5m 단위로 자유롭게(칸보다 작게 줄이기 가능)
+      const nearest = (lines, v, ok) => {
+        const ln = lines.filter(ok).reduce((b, l) => (b == null || Math.abs(l - v) < Math.abs(b - v) ? l : b), null);
+        if (ln != null && Math.abs(ln - v) <= 0.6) return ln;
+        const r = Math.round(v * 2) / 2;
+        if (ok(r)) return r;
+        // 최소 크기(3.5m)보다 줄이려 하면 최소 크기에서 멈춤
+        for (let k = 1; k <= 40; k += 1) { const a = r + k * 0.5; const b = r - k * 0.5; if (ok(a)) return a; if (ok(b)) return b; }
+        return ln;
+      };
       const r = { ...o };
       if (drag.side.includes("w")) { const v = nearest(gx, world.x, (l) => l <= o.x + o.w - MIN); if (v != null) { r.x = v; r.w = o.x + o.w - v; } }
       if (drag.side.includes("e")) { const v = nearest(gx, world.x, (l) => l >= o.x + MIN); if (v != null) r.w = v - o.x; }
@@ -1003,7 +1012,7 @@ export function mountPlan(canvas) {
         const hitsCore = state.cores.some((c, j) => j !== idx && Math.min(r.x + r.w, c.x + c.w) - Math.max(r.x, c.x) > 0.05 && Math.min(r.y + r.d, c.y + c.d) - Math.max(r.y, c.y) > 0.05);
         if (hitsRamp || hitsCore) { planToast(hitsRamp ? "램프·진입 구역과 겹쳐서 그 크기로는 못 바꿔요." : "다른 코어와 겹쳐서 그 크기로는 못 바꿔요."); draw(); return; }
         state.coreIndex = idx;
-        updateCore({ x: r.x, y: r.y, w: r.w, d: r.d, nx: undefined, ny: undefined });
+        updateCore({ x: r.x, y: r.y, w: r.w, d: r.d, nx: undefined, ny: undefined, manualSize: true });
       } else draw();
       return;
     }

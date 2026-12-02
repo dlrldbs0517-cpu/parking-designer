@@ -1,23 +1,23 @@
-import { CLEAR_HEIGHT, SLAB_T, clearHeightOf, requiredClearHeight, minStraightRampLength, rampPositionCheck, rampShape, rampTransitions, recommendCoreCells, stallsPerBay, edgeGap, coreGridLines, rampKeepOut, coreSpecOf, coreSpecFit, pickCoreDoorSide } from "./layout.js?v=489";
-import { housingAreaDivisor, uses, zoneFactors, zoneUseStatus } from "./parkingRules.js?v=489";
-import { drawThumb, invalidatePlanFit, mountPlan } from "./plan.js?v=489";
-import { stallRuleTargets } from "./stallTypes.js?v=489";
+import { CLEAR_HEIGHT, SLAB_T, clearHeightOf, requiredClearHeight, minStraightRampLength, rampPositionCheck, rampShape, rampTransitions, recommendCoreCells, stallsPerBay, edgeGap, coreGridLines, rampKeepOut, coreSpecOf, coreSpecFit, pickCoreDoorSide } from "./layout.js?v=496";
+import { housingAreaDivisor, uses, zoneFactors, zoneUseStatus } from "./parkingRules.js?v=496";
+import { drawThumb, invalidatePlanFit, mountPlan } from "./plan.js?v=496";
+import { stallRuleTargets } from "./stallTypes.js?v=496";
 import {
   plateDimsFromPolygon, presetChamferRect, presetL, presetTrapezoid, presetU,
   rectPolygon, validatePolygon, normalizePolygon, offsetPolygon, polygonArea, edgeLengths,
-} from "./polygon.js?v=489";
-import { eumLandUrl, localizer, lookupZoning, lookupZoningAt, outerRings, parcelAt, regionFromAddress, roadAccess } from "./zoning.js?v=489";
-import { openSketch, closeSketch, sketchOpen } from "./sketch.js?v=489";
-import { addBuilding, addCore, addStairCore, applyVariant, autoPlaceCore, buildingOfCore, clearParkPolygon, coreLabel, currentStallRules, demandResult, editRampModules, emit, generatePlate, loadReference, optimizeLayout, parseSpans, placeOverlapExample, placeSplitExample, pinLowerRampOverrides, preparePlateShell, readyFor3d, issueGroups, rampFallback, rampModuleInfo, recommendLayouts, removeBuilding, removeSelection, rotateSelectedRamp, totalStallShortages, gridCombos, adoptGridResults, axisGridCandidates, applyGridChoice, setGridOptions, gridKeyNow, snapAllCores, centeredGrid, setCoreSize, placeCoreNow, addCoreSized, setCoreSpec, deleteCoreAt, setCoreDoor, previewCoreSized, selectCore, selectItem, selectedOpening, selectedRamp, setParkPolygon, setReveal, setSiteType, setStep, setTool, state, subscribe, summary, syncPlateMeta, updateBuilding, updateCore, updateCoreArea, updateEntranceWidth, updateRampSize, updateSiteMargins, plateFromState, rebuildLayout, refitRampForms } from "./state.js?v=489";
+} from "./polygon.js?v=496";
+import { eumLandUrl, localizer, lookupZoning, lookupZoningAt, outerRings, parcelAt, regionFromAddress, roadAccess } from "./zoning.js?v=496";
+import { openSketch, closeSketch, sketchOpen } from "./sketch.js?v=496";
+import { addBuilding, addCore, addStairCore, applyVariant, autoPlaceCore, buildingOfCore, clearParkPolygon, coreLabel, currentStallRules, demandResult, editRampModules, emit, generatePlate, loadReference, optimizeLayout, parseSpans, placeOverlapExample, placeSplitExample, pinLowerRampOverrides, preparePlateShell, readyFor3d, issueGroups, rampFallback, rampModuleInfo, recommendLayouts, removeBuilding, removeSelection, rotateSelectedRamp, totalStallShortages, gridCombos, adoptGridResults, axisGridCandidates, applyGridChoice, setGridOptions, gridKeyNow, snapAllCores, centeredGrid, setCoreSize, placeCoreNow, addCoreSized, setCoreSpec, deleteCoreAt, setCoreDoor, previewCoreSized, selectCore, selectItem, selectedOpening, selectedRamp, setParkPolygon, setReveal, setSiteType, setStep, setTool, state, subscribe, summary, syncPlateMeta, updateBuilding, updateCore, updateCoreArea, updateEntranceWidth, updateRampSize, updateSiteMargins, plateFromState, rebuildLayout, refitRampForms } from "./state.js?v=496";
 let lastFitSlide = 0;   // 평면 카메라 맞춤을 마지막으로 한 단계
 
 // 시트·DXF·주변지도는 클릭 시에만 불러 초기 로딩을 줄인다.
 let sheetMod = null;
 let dxfMod = null;
 let contextMod = null;
-const loadSheet = () => (sheetMod ||= import("./sheet.js?v=489"));
-const loadDxf = () => (dxfMod ||= import("./dxfExport.js?v=489"));
-const loadContext = () => (contextMod ||= import("./context.js?v=489"));
+const loadSheet = () => (sheetMod ||= import("./sheet.js?v=496"));
+const loadDxf = () => (dxfMod ||= import("./dxfExport.js?v=496"));
+const loadContext = () => (contextMod ||= import("./context.js?v=496"));
 async function closeContext() {
   const m = await loadContext();
   return m.closeContext();
@@ -331,8 +331,9 @@ function renderGridChoices() {
   if (!state.columnAuto || !opts.length) {
     box.innerHTML = "";
     $("grid-note").textContent = state.columnAuto
-      ? "코어 단계에 들어오면 램프 위치에 맞는 격자를 계산해요."
+      ? "기둥 격자는 대수가 가장 많이 나오는 간격으로 자동으로 정해져요."
       : `직접 입력한 간격: 가로 ${state.spansX || state.columnSpacing} / 세로 ${state.spansY || state.columnSpacing}`;
+    if ($("grid-auto-back")) $("grid-auto-back").hidden = state.columnAuto;
     return;
   }
   const best = Math.max(...opts.map((o) => o.stalls || 0));
@@ -351,12 +352,53 @@ function renderGridChoices() {
   }).join("");
   box.querySelectorAll("button[data-i]").forEach((b) => b.addEventListener("click", () => applyGridChoice(Number(b.dataset.i))));
   if ($("grid-with-core")) $("grid-with-core").hidden = !state.corePlaced;
-  $("grid-note").textContent = fresh
-    ? "놓은 코어(크기 그대로)를 각 격자 줄에 맞춰 넣었을 때 대수예요. 다른 격자를 고르면 코어가 그 격자 줄에 맞춰 조금 옮겨져요."
-    : state.corePlaced
-      ? "코어를 옮기거나 바꿨어요 — 「놓은 코어로 격자 비교」를 누르면 지금 코어 기준 대수로 다시 보여줘요."
-      : "기둥 격자는 대수가 가장 많이 나오는 간격으로 자동으로 정했어요. Shift+클릭으로 교점 기둥을 빼거나 되살릴 수 있어요.";
+  if ($("grid-auto-back")) $("grid-auto-back").hidden = true;
+  $("grid-note").textContent = "기둥 격자는 대수가 가장 많이 나오는 간격으로 자동으로 정했어요. Shift+클릭으로 교점 기둥을 빼거나 되살릴 수 있어요.";
 }
+// (2026-12-02) 기둥 간격 직접 입력 창
+function gridSpanText() {
+  try {
+    const { gx, gy } = coreGridLines(state.plate);
+    const sp = (l) => { const o = []; for (let i = 1; i < l.length; i += 1) o.push(Math.round((l[i] - l[i - 1]) * 100) / 100); return o; };
+    // 벽 두께(첫·끝 줄 = 벽)는 빼고, 기둥 줄 사이 간격만
+    const strip = (arr) => arr.join(", ");
+    return { x: strip(sp(gx)), y: strip(sp(gy)) };
+  } catch (e) { return { x: state.spansX || "", y: state.spansY || "" }; }
+}
+$("grid-input-open")?.addEventListener("click", () => {
+  if (!state.plate) return;
+  const cur = state.columnAuto ? { x: (state.plate.spansX || []).join(", "), y: (state.plate.spansY || []).join(", ") } : { x: state.spansX || "", y: state.spansY || "" };
+  $("grid-in-x").value = cur.x; $("grid-in-y").value = cur.y;
+  const all = gridSpanText();
+  $("grid-in-note").textContent = `지금 격자: 가로 ${all.x} / 세로 ${all.y} (m, 벽~기둥~벽)`;
+  const d = $("grid-dialog");
+  if (d.parentElement !== document.body) document.body.appendChild(d);
+  d.showModal();
+});
+$("grid-in-cancel")?.addEventListener("click", () => $("grid-dialog").close());
+$("grid-in-apply")?.addEventListener("click", () => {
+  const x = $("grid-in-x").value.trim(); const y = $("grid-in-y").value.trim();
+  const px = parseSpans(x); const py = parseSpans(y);
+  const bad = (p) => p.error || (p.values || []).some((v) => v < 2.5 || v > 15);
+  if (bad(px) || bad(py)) { $("grid-in-note").textContent = "간격은 2.5~15m 숫자를 쉼표로 넣어 주세요."; return; }
+  state.columnAuto = false;
+  if ($("column-auto")) $("column-auto").checked = false;
+  state.spansX = x; state.spansY = y;
+  applyManualSpans();
+  state.gridKey = gridKeyNow();   // 다시 들어와도 자동 탐색으로 덮어쓰지 않게
+  $("grid-dialog").close();
+  rebuildLayout();
+  emit();
+  render();
+});
+$("grid-auto-back")?.addEventListener("click", () => {
+  state.columnAuto = true;
+  if ($("column-auto")) $("column-auto").checked = true;
+  state.spansX = ""; state.spansY = "";
+  state.gridKey = "";
+  if (state.plate && typeof Worker !== "undefined") busy("램프 위치에 맞는 기둥 격자를 찾는 중…", () => {}, searchGridsParallel, () => render());
+  else render();
+});
 function coresKey() {
   return (state.cores || []).map((c) => [c.x, c.y, c.w, c.d].map((v) => Math.round(v * 10)).join(",")).join("|");
 }
@@ -370,7 +412,7 @@ async function rescoreGridsForCores() {
   const idx = opts.map((_, i) => i);
   const n = Math.max(1, Math.min(idx.length, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=489", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=496", import.meta.url), { type: "module" }));
   const ch = Array.from({ length: n }, () => []);
   idx.forEach((i, k) => ch[k % n].push(i));
   const key = coresKey();
@@ -419,7 +461,7 @@ function setRampView(v) {
   if ($("ramp-view")) $("ramp-view").value = v;
   document.querySelectorAll('.choice[data-for="ramp-view"] button').forEach((b) => b.classList.toggle("on", b.dataset.value === v));
 }
-$("ramp-view")?.addEventListener("change", () => { setRampView($("ramp-view").value); render(); });
+$("ramp-view")?.addEventListener("change", () => { setRampView($("ramp-view").value); render(); emit(); });   // emit: 평면도 다시 그림(층 바뀜)
 $("ramp-form").addEventListener("change", () => { if (state.rampView !== "both") setRampView("entry"); });
 $("lower-ramp-form").addEventListener("change", () => { if (state.rampView !== "both") setRampView("lower"); });
 $("lower-ramp-mode").addEventListener("change", () => { if (state.rampView !== "both") setRampView("lower"); });
@@ -474,7 +516,7 @@ let workerSeq = 0;
 function runInWorker(op, args = []) {
   return new Promise((resolve, reject) => {
     try {
-      if (!worker) worker = new Worker(new URL("./worker.js?v=489", import.meta.url), { type: "module" });
+      if (!worker) worker = new Worker(new URL("./worker.js?v=496", import.meta.url), { type: "module" });
     } catch (error) { reject(error); return; }
     const id = ++workerSeq;
     let snap;
@@ -515,7 +557,7 @@ async function searchGridsParallel() {
   snap0.variants = []; snap0.stalls = [];
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=489", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=496", import.meta.url), { type: "module" }));
   const runBatch = async (combos) => {
     const chunks = Array.from({ length: n }, () => []);
     combos.forEach((c, i) => chunks[i % n].push(c));
@@ -581,7 +623,7 @@ async function recommendParallel() {
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   const snap = structuredClone(state);
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=489", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=496", import.meta.url), { type: "module" }));
   const runBatch = async (combos) => {
     const chunks = Array.from({ length: n }, () => []);
     combos.forEach((c, i) => chunks[i % n].push(c));
@@ -1237,7 +1279,7 @@ async function searchCoreSpot(W, D) {
   snap.variants = []; snap.stalls = [];
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=489", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=496", import.meta.url), { type: "module" }));
   const runSpots = async (list, full = false, lite = false) => {
     if (!list.length) return [];
     const ch = Array.from({ length: n }, () => []);
@@ -1798,7 +1840,7 @@ function playBuild() {
 
 async function ensureScene() {
   if (!sceneMount) {
-    sceneMount = import("./scene.js?v=489")
+    sceneMount = import("./scene.js?v=496")
       .then((module) => {
         const root = $("scene-root");
         if (!root) throw new Error("scene-root 없음");

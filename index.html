@@ -6,7 +6,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>주차장 설계</title>
-    <link rel="stylesheet" href="styles.css?v=489" />
+    <link rel="stylesheet" href="styles.css?v=496" />
     <script type="importmap">
       {
         "imports": {
@@ -29,7 +29,7 @@
         <li data-slide="3"><span>2</span>크기</li>
         <li data-slide="4" hidden><span>4</span>도로·이격</li>
         <li data-slide="5"><span>3</span>램프</li>
-        <li data-slide="6"><span>4</span>코어</li>
+        <li data-slide="6"><span>4</span>기둥·코어</li>
         <li data-slide="7"><span>5</span>추천</li>
         <li data-slide="8"><span>6</span>결과</li>
       </ol>
@@ -586,7 +586,7 @@
 
         <section class="slide" data-slide="6" hidden>
           <h2>기둥 격자 · 코어</h2>
-          <p class="slide-lead">기둥 격자는 자동으로 정해져요. 코어를 격자 칸에 놓으세요.</p>
+          <p class="slide-lead">기둥 격자는 자동으로 정해지고, 실제 도면 간격을 직접 넣을 수도 있어요. 코어는 격자 칸에 놓으세요.</p>
           <fieldset>
           <legend>① 기둥 격자</legend>
           <div id="grid-choices" class="grid-choices" hidden></div>
@@ -596,6 +596,29 @@
             <button type="button" id="grid-with-core" class="ghost tiny" hidden>놓은 코어로 격자 비교</button>
             <button type="button" id="grid-manual" class="ghost tiny">직접 입력</button>
           </div>
+          <div class="split">
+            <button type="button" id="grid-input-open" class="ghost tiny">기둥 간격 직접 입력</button>
+            <button type="button" id="grid-auto-back" class="ghost tiny" hidden>자동 격자로 되돌리기</button>
+          </div>
+          <dialog id="grid-dialog" class="settings-dialog">
+            <h3>기둥 간격 직접 입력</h3>
+            <p class="hint">실제 도면의 기둥 간격(중심선 사이, m)을 벽 쪽부터 쉼표로 넣어 주세요. 다 쓰면 마지막 값을 반복해요.<br />예: <b>4.3, 8, 8, 8</b> → 벽에서 4.3m 띄우고 8m 간격</p>
+            <div class="split">
+              <label>
+                가로 (서→동)
+                <input id="grid-in-x" type="text" placeholder="예: 4.3, 8" />
+              </label>
+              <label>
+                세로 (남→북)
+                <input id="grid-in-y" type="text" placeholder="예: 8.1" />
+              </label>
+            </div>
+            <p id="grid-in-note" class="hint"></p>
+            <div class="dialog-actions">
+              <button type="button" id="grid-in-cancel" class="ghost">취소</button>
+              <button type="button" id="grid-in-apply">적용</button>
+            </div>
+          </dialog>
           </fieldset>
           <fieldset>
           <legend>② 코어</legend>
@@ -858,7 +881,7 @@
         <button type="button" id="wizard-next" class="primary">다음</button>
       </nav>
       <select id="circulation" hidden><option value="ccw" selected>반시계</option></select>
-      <p class="note"><span class="hint">버전 2026-11-27 · r489</span></p>
+      <p class="note"><span class="hint">버전 2026-11-27 · r496</span></p>
     </aside>
     </div>
 
@@ -871,7 +894,7 @@
     <button id="plan-expand-hit" type="button" hidden>expand</button>
     <button id="collapse-plan" type="button" hidden>접기</button>
 
-    <script type="module" src="src/main.js?v=489"></script>
+    <script type="module" src="src/main.js?v=496"></script>
     <div id="busy" class="busy" hidden role="status" aria-live="polite">
       <div class="busy-box"><span class="spinner"></span><span id="busy-text">평면 만드는 중…</span><button type="button" id="busy-cancel" class="ghost tiny" hidden>취소</button></div>
     </div>

@@ -274,7 +274,33 @@ export function assignStallTypes(stalls = [], typeRules = stallRuleTargets(), op
   // 2) 친환경차(전기차 충전): 한 구역에 몰아서 — 램프 도착점(없으면 코어)에 가장 가까운 칸을 시작으로,
   //    같은 줄(같은 방향) 옆 칸부터 붙여 나간다(충전기 배선·구획 표시가 한곳에 모이도록).
   if (ecoLeft > 0) {
-    const pool = scored.filter(eligible);
+    // (2026-12-02) 충전기를 칸 뒤 벽에 다니까 뒤가 외벽(또는 코어 벽)인 칸 우선 — 모자랄 때만 다른 칸도
+    const P = opts.plate;
+    const backOnWall = (st) => {
+      if (!P) return false;
+      const W = Number(P.width) || 0; const D = Number(P.depth) || 0; const tol = 1.0;
+      const back = st.aisle === "n" ? { k: "y", v: st.y, lo: st.x, hi: st.x + st.w, side: "s" }
+        : st.aisle === "s" ? { k: "y", v: st.y + st.d, lo: st.x, hi: st.x + st.w, side: "n" }
+          : st.aisle === "e" ? { k: "x", v: st.x, lo: st.y, hi: st.y + st.d, side: "w" }
+            : st.aisle === "w" ? { k: "x", v: st.x + st.w, lo: st.y, hi: st.y + st.d, side: "e" } : null;
+      if (!back) return false;
+      if (back.side === "s" && back.v <= tol) return true;
+      if (back.side === "n" && back.v >= D - tol) return true;
+      if (back.side === "w" && back.v <= tol) return true;
+      if (back.side === "e" && back.v >= W - tol) return true;
+      // 코어 벽에 등을 댄 칸
+      return (opts.cores || []).some((c) => {
+        if (back.k === "y") {
+          const edge = back.side === "s" ? c.y + c.d : c.y;
+          return Math.abs(edge - back.v) <= 0.4 && Math.min(back.hi, c.x + c.w) - Math.max(back.lo, c.x) >= 1.5;
+        }
+        const edge = back.side === "w" ? c.x + c.w : c.x;
+        return Math.abs(edge - back.v) <= 0.4 && Math.min(back.hi, c.y + c.d) - Math.max(back.lo, c.y) >= 1.5;
+      });
+    };
+    const pool0 = scored.filter(eligible);
+    const wallPool = pool0.filter((it) => backOnWall(list[it.index]));
+    const pool = wallPool.length >= ecoLeft ? wallPool : pool0;
     const ctr = (it) => { const st = list[it.index]; return { x: st.x + st.w / 2, y: st.y + st.d / 2, rowX: st.d > st.w }; };
     const gap = (a, b) => {   // 칸 사이 거리: 같은 방향이면 그대로, 다르면 조금 멀게
       const p = ctr(a); const q = ctr(b);

@@ -1,11 +1,11 @@
-import { chargerRect } from "./stallMarks.js?v=489";
+import { chargerRect } from "./stallMarks.js?v=496";
 import {
   AISLE, FLOOR_H, RAMP_SLOPE_STRAIGHT, coreInterior, coreInteriorOf, pickCoreDoorSide,
   rampFootprint, siteMarginsOf, stairCoreInterior,
-} from "./layout.js?v=489";
-import { buildChain, slopePlan } from "./rampModules.js?v=489";
-import { polygonFromPlate } from "./polygon.js?v=489";
-import { floorRampSymbols } from "./rampCut.js?v=489";
+} from "./layout.js?v=496";
+import { buildChain, slopePlan } from "./rampModules.js?v=496";
+import { polygonFromPlate } from "./polygon.js?v=496";
+import { floorRampSymbols } from "./rampCut.js?v=496";
 
 const EDGE = { n: "북", e: "동", s: "남", w: "서" };
 

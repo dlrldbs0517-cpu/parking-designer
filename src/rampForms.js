@@ -147,6 +147,26 @@ export function lowerFloorRamp(groundRamp, plate, mode = "alternate", lowerForm 
     mixed: undefined,
   };
   if (mode === "same" && !override) {
+    // (2026-12-02) 출입 램프가 직선 하나짜리 사슬(내부)이면 층간도 같은 시작점·방향·폭으로 — 옛 변(edge/t) 모양으로 그리면
+    //  벽 두께(0.5m)·시작 위치가 출입 램프와 어긋남
+    const mods = groundRamp.modules || [];
+    if (!groundExt && mods.length === 1 && mods[0] && mods[0].type === "straight" && !needsCurveW
+      && Number.isFinite(groundRamp.x) && Number.isFinite(groundRamp.y) && Number.isFinite(groundRamp.heading)) {
+      return {
+        ...groundRamp,
+        legacy: undefined,
+        mixed: undefined,
+        modules: [{ ...mods[0], length }],
+        form,
+        insideU,
+        flushU,
+        level: "lower",
+        length,
+        width,
+        placement,
+        groundId: groundRamp.id,
+      };
+    }
     return {
       ...groundRamp,
       ...stripChain,

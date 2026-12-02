@@ -1,5 +1,5 @@
-import { calculateDemand, emptyDemand } from "./demand.js?v=489";
-import { stallRuleTargets } from "./stallTypes.js?v=489";
+import { calculateDemand, emptyDemand } from "./demand.js?v=496";
+import { stallRuleTargets } from "./stallTypes.js?v=496";
 import {
   basementCount,
   bestLayoutFor,
@@ -29,7 +29,7 @@ import {
   coreGridLines,
   fixedGridVariants,
   towerTransferNotes,
-} from "./layout.js?v=489";
+} from "./layout.js?v=496";
 import {
   addModule as chainAddModule,
   applyPlateMeta,
@@ -44,7 +44,7 @@ import {
   analyzeOnPlate,
   buildChain,
   buildChain as buildRampChain,
-} from "./rampModules.js?v=489";
+} from "./rampModules.js?v=496";
 import {
   normalizePolygon,
   outsideBlockRects,
@@ -53,7 +53,7 @@ import {
   polygonFromPlate,
   rectPolygon,
   validatePolygon,
-} from "./polygon.js?v=489";
+} from "./polygon.js?v=496";
 
 export const state = {
   step: 1,

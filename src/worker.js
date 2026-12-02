@@ -1,5 +1,5 @@
 // 무거운 배치 계산(추천 3안·코어 자리 찾기)을 화면과 따로 돌린다 — "페이지가 응답하지 않습니다" 방지.
-import { state, recommendLayouts, autoPlaceCore, scoreGridBatch, fullGridVariants, verifyGridBatch, scoreCoreSpots, bandEdgesNoCore, scoreGridsWithCores } from "./state.js?v=489";
+import { state, recommendLayouts, autoPlaceCore, scoreGridBatch, fullGridVariants, verifyGridBatch, scoreCoreSpots, bandEdgesNoCore, scoreGridsWithCores } from "./state.js?v=496";
 
 const ops = { recommend: recommendLayouts, autoCore: autoPlaceCore, gridBatch: scoreGridBatch, gridFull: fullGridVariants, gridVerify: verifyGridBatch, coreSpots: scoreCoreSpots, bandEdges: bandEdgesNoCore, gridWithCores: scoreGridsWithCores };
 

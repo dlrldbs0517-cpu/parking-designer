@@ -1,4 +1,4 @@
-import { assignStallTypes, tallyStallTypes, stallRuleTargets } from "./stallTypes.js?v=489";
+import { assignStallTypes, tallyStallTypes, stallRuleTargets } from "./stallTypes.js?v=496";
 import {
   externalBend9090Shape,
   externalCurve90Shape,
@@ -8,14 +8,14 @@ import {
   rampFormOf,
   rampsForLevel,
   spiralRampShape,
-} from "./rampForms.js?v=489";
-import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=489";
+} from "./rampForms.js?v=496";
+import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=496";
 import {
   analyzeOnPlate,
   slopePlan,
   usesModuleLayout,
   buildChain,
-} from "./rampModules.js?v=489";
+} from "./rampModules.js?v=496";
 import {
   polygonFromPlate,
   rectPolygon,
@@ -24,7 +24,7 @@ import {
   isRectangularPlate,
   insetPolygon,
   pointInPolygon,
-} from "./polygon.js?v=489";
+} from "./polygon.js?v=496";
 
 export {
   lowerFloorRamp,
@@ -34,8 +34,8 @@ export {
   spiralRampShape,
   externalBend9090Shape,
   externalUTurn180Shape,
-} from "./rampForms.js?v=489";
-export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=489";
+} from "./rampForms.js?v=496";
+export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=496";
 
 /** 모듈 사슬 램프의 평면 분석(legacy 동등이면 null). */
 function moduleSiteOf(ramp, plate, blocks = []) {
@@ -463,6 +463,16 @@ export function rampKeepOut(ramps, plate) {
 export function snapCoreToCells(core, plate, keepOut = [], others = [], opts = {}) {
   if (!core || !plate) return core;
   const { gx, gy } = coreGridLines(plate);
+  // (2026-12-02) 사용자가 손잡이로 크기를 정한 코어: 크기는 그대로, 변이 기둥 줄 가까이(1.5m)면 그 줄에 붙임
+  if (core.manualSize && !opts.all) {
+    const snap1 = (lines, p, size, max) => {
+      let best = null;
+      lines.forEach((l) => [l, l - size].forEach((c) => { if (c >= -0.01 && c + size <= max + 0.01 && Math.abs(c - p) <= 1.5 && (best == null || Math.abs(c - p) < Math.abs(best - p))) best = c; }));
+      return best == null ? p : best;
+    };
+    const r2 = (v) => Math.round(v * 100) / 100;
+    return { ...core, x: r2(snap1(gx, core.x, core.w, plate.width)), y: r2(snap1(gy, core.y, core.d, plate.depth)), grid: true };
+  }
   // 한 방향 후보: ① 칸을 꽉 채움(칸 크기가 코어와 ±1.5m) ② 코어 크기 그대로 한쪽 변을 기둥 줄에 붙임
   // 코어 크기는 사용자가 정한 그대로(2026-11-28) — 위치만 한쪽 변이 기둥 줄에 오게
   const spansOf = (lines, size0) => {
@@ -1306,6 +1316,7 @@ export function clampCore(core, plate) {
   if (core.interior) out.interior = core.interior;
   if (core.interiorEdit) out.interiorEdit = core.interiorEdit;
   if (core.spec) out.spec = core.spec;   // 사용자가 정한 승강기·계단 크기
+  if (core.manualSize) out.manualSize = true;   // 손잡이로 크기를 정한 코어(격자 칸으로 다시 늘리지 않음)
   return out;
 }
 
@@ -7322,7 +7333,17 @@ function fixedGridGeometry(W, D, P, opt) {
     ys = cands2[0] || ys;
     ys = ys.map(round3);
   }
-  const xw = slotX(opt.cw0, opt.a0 ?? 0.5); const xe = slotX(opt.cw1, opt.a1 ?? 0.5);
+  // (2026-12-02) 틈 가운데(a = 0.5)인데 벽 줄 자리가 칸 깊이(5m)보다 모자라면, 5m 남게 틈 안에서 안쪽으로 당김
+  //  (틈 끝에 붙이면 벽 쪽이 4.x m로 남아 벽 줄이 통째로 빠짐)
+  let xw = slotX(opt.cw0, opt.a0 ?? 0.5); let xe = slotX(opt.cw1, opt.a1 ?? 0.5);
+  if ((opt.a0 ?? 0.5) === 0.5 && xw != null && xw - g < SD - 1e-6) {
+    const hi = slotX(opt.cw0, 1);
+    if (hi != null && hi - g >= SD - 1e-6) xw = round3(g + SD);
+  }
+  if ((opt.a1 ?? 0.5) === 0.5 && xe != null && (W - g) - (xe + A) < SD - 1e-6) {
+    const lo = slotX(opt.cw1, 0);
+    if (lo != null && (W - g) - (lo + A) >= SD - 1e-6) xe = round3(W - g - SD - A);
+  }
   if (xw == null || xe == null || xe - xw < A + 2 * SW) return null;
   // 가운데 가로지르는 차로(꺾인 평면·긴 평면에서 줄을 끊고 위아래를 잇는 차로)
   const xm = (opt.cwMid || []).map((j) => slotX(j, 0.5));
@@ -7330,10 +7351,12 @@ function fixedGridGeometry(W, D, P, opt) {
   const order = ys.map((y0) => ({ y0, y1: y0 + A })).sort((p, q) => p.y0 - q.y0);
   for (let i = 1; i < order.length; i += 1) if (order[i].y0 - order[i - 1].y1 < SD - 1e-6) return null;   // 사이에 칸 한 줄도 안 들어가면 안 됨
   const yTop = order[0].y0; const yBot = order[order.length - 1].y1;
+  // 세로 차로(양 끝) 범위: 보통 맨 아래~맨 위 가로 차로, extTo면 램프 입구까지 늘임
+  const vTop = opt.extTo ? Math.min(yTop, opt.extTo[0]) : yTop; const vBot = opt.extTo ? Math.max(yBot, opt.extTo[1]) : yBot;
   // 차로: 가로(쌓는 방향 틈) + 양 끝 세로(가로지르는) — 한 바퀴
   order.forEach((h, i) => out.aisles.push({ x: xw, y: h.y0, w: round3(xe + A - xw), d: A, role: i === 0 || i === order.length - 1 ? "ring" : "interior", phase: i === 0 || i === order.length - 1 ? "loop" : "inner", ...(i === 0 ? { side: "s" } : i === order.length - 1 ? { side: "n" } : {}), portals: [] }));
-  out.aisles.push({ x: xw, y: yTop, w: A, d: round3(yBot - yTop), role: "ring", phase: "loop", side: "w", portals: [] });
-  out.aisles.push({ x: xe, y: yTop, w: A, d: round3(yBot - yTop), role: "ring", phase: "loop", side: "e", portals: [] });
+  out.aisles.push({ x: xw, y: round3(vTop), w: A, d: round3(vBot - vTop), role: "ring", phase: "loop", side: "w", portals: [] });
+  out.aisles.push({ x: xe, y: round3(vTop), w: A, d: round3(vBot - vTop), role: "ring", phase: "loop", side: "e", portals: [] });
   xm.forEach((x) => out.aisles.push({ x, y: yTop, w: A, d: round3(yBot - yTop), role: "interior", phase: "inner", portals: [] }));
   // 차로가 기둥을 물면 안 됨
   if (out.aisles.some((a) => cols.some((c) => overlapArea({ x: a.x - clr, y: a.y - clr, w: a.w + 2 * clr, d: a.d + 2 * clr }, c) > 1e-4))) return null;
@@ -7367,7 +7390,9 @@ function fixedGridGeometry(W, D, P, opt) {
       if (between && face === "n" && span < 2 * SD - 1e-6) return;   // 한 줄만 들어가면 아래 차로(위쪽 줄)에게
       const y0 = face === "n" ? h.y0 - SD : h.y1;
       // (2026-12-01) 벽 쪽 바깥 줄은 양 끝 세로 차로 밑(모서리)까지 — 가로지르는 차로는 바깥 차로에서 끝나 그 아래·위가 빔
-      const bx0 = between ? x0 : Math.max(g, xw); const bx1 = between ? x1 : Math.min(W - g, xe + A);
+      // 세로 차로를 그쪽으로 늘였으면(extTo) 모서리는 차로 자리 → 차로 사이만
+      const extHere = opt.extTo && ((face === "n" && i === 0 && vTop < yTop - 1e-6) || (face === "s" && i === order.length - 1 && vBot > yBot + 1e-6));
+      const bx0 = between || extHere ? x0 : Math.max(g, xw); const bx1 = between || extHere ? x1 : Math.min(W - g, xe + A);
       const band = { x: round3(bx0), y: round3(y0), w: round3(bx1 - bx0), d: SD };
       if (taken.some((t) => overlapArea(t, band) > 0.01)) return;
       taken.push(band);
@@ -7379,7 +7404,7 @@ function fixedGridGeometry(W, D, P, opt) {
   // 양 끝 세로 줄(가로지르는 차로를 봄): 벽 쪽 남는 폭이 칸 깊이 이상이면
   [["e", xw - SD, xw - g], ["w", xe + A, W - g - (xe + A)]].forEach(([face, xs, room]) => {
     if (room < SD - 1e-6) return;
-    const band = { x: round3(xs), y: yTop, w: SD, d: round3(yBot - yTop) };
+    const band = { x: round3(xs), y: round3(vTop), w: SD, d: round3(vBot - vTop) };
     fillBand(band, "y", (u) => out.stalls.push({ x: round3(xs), y: round3(u), w: SD, d: SW, aisle: face, along: "y", phase: "perimeter", type: "general" }));
   });
   return out;
@@ -7999,8 +8024,17 @@ export function fixedGridVariants(input) {
       aligns.forEach((aisles) => cws.forEach((c0) => cwe.forEach((c1) => [0, 0.5].forEach((a0) => [0.5, 1].forEach((a1) => {
         if (c1 <= c0) return;
         // 가로지르는 차로는 틈 가운데 또는 벽 쪽 끝 줄에 붙게(끝 세로 칸이 차로에 닿도록)
-        for (const mid of midOpts) {
-        const o = { axis, fixed: true, fx, fy, aisles, autoAlign: Boolean(aisles.auto), cw0: c0, cw1: c1, a0, a1, cwMid: mid, coresF: coresF.concat(blocksF), removed: removedF };
+        // (2026-12-02) extK = 1: 맨 바깥 가로 차로가 램프 입구(진입·도착 구역)보다 안쪽이면 양 끝 세로 차로를 입구까지 늘인 안도 봄
+        //  (램프 바로 밑 칸에 가로 차로를 두면 램프 구역에 잘려 가운데 덩어리 윗줄이 버려짐 → 한 칸 아래 차로 + 세로 차로 연장)
+        for (const mid of midOpts) for (const extK of [0, 1]) {
+        let o = { axis, fixed: true, fx, fy, aisles, autoAlign: Boolean(aisles.auto), cw0: c0, cw1: c1, a0, a1, cwMid: mid, coresF: coresF.concat(blocksF), removed: removedF };
+        if (extK) {
+          const js = aisles.map((q) => q.j);
+          const yT = fy[Math.min(...js)]; const yB = fy[Math.max(...js) + 1];
+          const out2 = apF.filter((ap) => ap.y + ap.d > yB + 0.5 || ap.y < yT - 0.5);
+          if (!out2.length) continue;
+          o = { ...o, extTo: [Math.max(P.g, Math.min(...out2.map((ap) => ap.y))), Math.min(D - P.g, Math.max(...out2.map((ap) => ap.y + ap.d)))] };
+        }
         const geo = fixedGridGeometry(W, D, P, o);
         if (!geo) continue;
         // 코어가 차로 한가운데를 끊으면 안 됨(차로 끝을 막는 건 실무에서도 흔함 — 계단실이 차로 끝에)
@@ -8034,7 +8068,9 @@ export function fixedGridVariants(input) {
     cands.sort((u, v) => v.q - u.q);
     let best = null;
     // 상위 후보 + 가운데 가로지르는 차로 종류마다 최선 2개(막다른 차로를 없애는 안이 대수 어림에선 밀릴 수 있어)
-    const pick = cands.slice(0, globalThis.__fxN || 24);
+    // (2026-12-02) 램프 입구까지 세로 차로를 늘인 안(extTo)은 따로 상위 몇 개만 — 기존 후보를 밀어내지 않게
+    const nPick = globalThis.__fxN || 24;
+    const pick = cands.filter((c) => !c.o.extTo).slice(0, nPick).concat(cands.filter((c) => c.o.extTo).slice(0, Math.max(2, Math.ceil(nPick / 3))));
     const byMid = new Map();
     cands.forEach((c) => { const k = JSON.stringify(c.o.cwMid || []); const l = byMid.get(k) || []; if (l.length < 2) { l.push(c); byMid.set(k, l); } });
     byMid.forEach((l) => l.forEach((c) => { if (!pick.includes(c)) pick.push(c); }));
@@ -8047,7 +8083,9 @@ export function fixedGridVariants(input) {
       r.metrics.lostColumns = lost;
       if (lost > 0) r.issues = (r.issues || []).concat([{ type: "notice", label: `고정 기둥 ${lost}개가 램프·접근 차로에 걸립니다.` }]);
       const sc = scoreLayout(r) - r.metrics.deadEnds * 300 - lost * 300;
-      if (!best || sc > best.sc) best = { sc, r };
+      // (2026-12-02) 막다른 차로 없는 안이 하나라도 있으면 그게 먼저(대수가 많아도 막다른 차로가 있으면 뒤로)
+      const ok0 = r.metrics.deadEnds > 0 || !r.metrics.valid ? 0 : 1;
+      if (!best || ok0 > best.ok0 || (ok0 === best.ok0 && sc > best.sc)) best = { sc, r, ok0 };
     }
     if (best) {
       best.r.spec = { ...best.r.spec, engine: "gridFirst", fixedGrid: true, axis };
