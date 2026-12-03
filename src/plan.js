@@ -1,23 +1,24 @@
 const stairsOf = (it) => (it ? (it.stairs || (it.stair ? [it.stair] : [])) : []);
-import { chargerRect, boltPoints } from "./stallMarks.js?v=496";
+import { chargerRect, boltPoints } from "./stallMarks.js?v=529";
 import {
   coreInterior, edgePoint, pickCoreDoorSide, pickEdge, rampFootprint, rampShape,
   rampsForLevel, siteMarginsOf, stairCoreInterior, coreInteriorOf, rampOutsidePlate, coreGridLines, rampKeepOut,
-} from "./layout.js?v=496";
+} from "./layout.js?v=529";
 import {
   analyzeOnPlate, buildChain, slopePlan, usesModuleLayout,
-} from "./rampModules.js?v=496";
+} from "./rampModules.js?v=529";
 import {
   polygonFromPlate, snapPoint, edgeLengths, polygonArea,
-} from "./polygon.js?v=496";
+} from "./polygon.js?v=529";
 import {
   emit, moveLowerRamp, moveOpening, moveRamp, moveRampFree, placeOpening, placeRamp,
   selectCore, selectItem, setParkPolygon, state, subscribe, summary, updateCore,
-  toggleStallAt,
-} from "./state.js?v=496";
-import { floorRampSymbols } from "./rampCut.js?v=496";
+  toggleStallAt, addGridLineMove,
+} from "./state.js?v=529";
+import { floorRampSymbols } from "./rampCut.js?v=529";
 
 const camera = { x: 0, y: 0, scale: 12 };
+globalThis.__planCam = camera;   // 시험용(화면↔좌표 변환)
 let fittedKey = "";
 let drag = null;
 let itemSel = null;   // 코어 안에서 한 번 클릭해 고른 승강기·계단 {index, label}
@@ -25,6 +26,39 @@ const overlayCache = new Map();
 let requestDraw = () => {};
 let hoverScreen = null;   // 램프 단계 십자선(화면 좌표 + 월드 좌표)
 let hoverRaf = 0;
+// (r525) 층간 U자 램프 찍기: ① 벽 위 시작점 클릭 → ② 마우스를 좌/우로 움직여 도는 방향 고름(미리보기) → ③ 한 번 더 클릭해 확정
+let uPlace = null;   // { groundId, phase: "start" | "dir", edge, s, prev }
+
+function lowerUOf(groundId) {
+  if (!state.plate) return null;
+  return rampsForLevel(state.ramps, state.plate, 1, "same", state.lowerRampOverrides)
+    .find((r) => (r.groundId ?? r.id - 1000) === groundId) || null;
+}
+/** 시작점 s(변 좌표)에서 dir 쪽으로 돌 때 U 가운데 좌표 t — 입구~가운데 거리는 실제 U 모양에서 잼 */
+function uCenterFrom(groundId, edge, s0, dir) {
+  const low = lowerUOf(groundId);
+  let half = 12;
+  try {
+    const sh = low ? rampShape({ ...low, edge, t: s0 + dir * 12, uDir: 1 }, state.plate) : null;
+    const us = (sh?.mouths || []).map((m) => m.u).filter(Number.isFinite);
+    if (us.length === 2) half = Math.abs(us[1] - us[0]) / 2;
+  } catch (e) { /* 기본값 */ }
+  return Math.round((s0 + dir * half) * 2) / 2;
+}
+export function startUPlace(groundId) {
+  if (groundId == null) groundId = state.ramps?.[0]?.id;
+  if (groundId == null || !state.plate) return;
+  uPlace = { groundId, phase: "start", prev: { ...(state.lowerRampOverrides?.[groundId] || {}) } };
+  planToast("U자 층간 램프: 외곽선(벽) 위에서 내려가는 입구(시작점)를 클릭하세요. (Esc 취소)");
+  requestDraw();
+}
+export function uPlaceActive() { return Boolean(uPlace); }
+function uPreviewAt(world) {
+  if (!uPlace || uPlace.phase !== "dir") return null;
+  const along = projectAlong(uPlace.edge, world);
+  const dir = along >= uPlace.s ? 1 : -1;
+  return { dir, t: uCenterFrom(uPlace.groundId, uPlace.edge, uPlace.s, dir) };
+}
 
 const PHASE = { perimeter: 1, loop: 2, inner: 3, column: 4, bypass: 5, arrow: 6 };
 
@@ -241,7 +275,7 @@ export function mountPlan(canvas) {
       const blocked = blockedRamps.has(ramp.id);
       const lower = ramp._lower;
       const useMod = !lower && ramp.modules?.length && usesModuleLayout(ramp, plate, null);
-      if (useMod || (ramp.modules?.length && !lower)) {
+      if (useMod || (ramp.modules?.length && (!lower || ramp.modules.length > 1))) {   // (r522) 층간도 여러 조각 사슬이면 실제 모양으로
         drawModuleRamp(ctx, ramp, plate, { selected, selMod, blocked, lower, camera });
         return;
       }
@@ -303,6 +337,24 @@ export function mountPlan(canvas) {
       }
       ctx.restore();
     });
+    // (r510) 아래층(B2↓)에도 램프 도착 6m(+ 더 내려가는 램프가 있으면 진입 6m) 표시 — B1과 같은 자리
+    if (fi >= 1) {
+      arriveList.forEach((ramp) => {
+        if (!ramp.modules?.length) return;
+        let site = null;
+        try { site = analyzeOnPlate(ramp, plate, { legalStalls: Number(plate.legalStalls) || 0, blocks: plate.blockRects || [] }); } catch (e) { site = null; }
+        ((site && site.keepClear) || []).filter((z) => z.role === "arrival" || (z.role === "top" && departList.length)).forEach((z) => {
+          ctx.save();
+          ctx.fillStyle = "rgba(60, 120, 200, 0.18)";
+          ctx.strokeStyle = "rgba(60, 120, 200, 0.55)";
+          ctx.lineWidth = 1 / camera.scale;
+          ctx.fillRect(z.x, z.y, z.w, z.d);
+          ctx.strokeRect(z.x, z.y, z.w, z.d);
+          label(ctx, z.role === "arrival" ? "도착 6m" : "진입 6m", z.x + z.w / 2, z.y + z.d / 2, "#2c5a8e");
+          ctx.restore();
+        });
+      });
+    }
     // 3) UP / DN 표시(화살표 + 최대 경사)
     arriveSyms.concat(sym.depart).forEach((a) => drawRampTag(ctx, a.tag, camera));
     if (drag && drag.mode === "ramp" && drag.preview) drawRampGhost(ctx, drag, plate);
@@ -310,7 +362,7 @@ export function mountPlan(canvas) {
     let stairNo = 0;
     // 램프 단계(4)에서는 코어를 아직 안 보여 줌 — 코어는 다음 단계에서 놓음
     const hideCores = typeof document !== "undefined" && (document.body.dataset.wizard === "5"
-      || (document.body.dataset.wizard === "6" && !state.corePlaced && state.siteType !== "complex"));
+      || (document.body.dataset.wizard === "6" && !state.corePlaced));
     (hideCores ? [] : state.cores).forEach((core, index) => {
       const selected = state.selection?.type === "core" && state.coreIndex === index;
       const building = core.buildingId != null
@@ -359,7 +411,7 @@ export function mountPlan(canvas) {
           label(ctx, "↻", h.x, h.y, "#0f766e");
         }
       }
-      if (interior && selected && state.tool === "core" && interior.door) {
+      if (false && interior && selected && state.tool === "core" && interior.door) {   // (r523) 문 손잡이 없앰
         // 선택한 코어: 끌 수 있는 문 손잡이
         const d = interior.door;
         ctx.fillStyle = "#0f766e";
@@ -519,7 +571,9 @@ export function mountPlan(canvas) {
     // 입구·출구가 같은 자리(겸용)면 글자 하나 «출입구»로 — 두 글자가 겹쳐 «출구»만 보이던 것
     const shared = (o) => state.openings.some((q) => q !== o && q.edge === o.edge && q.kind !== o.kind
       && Math.abs((q.t ?? q.at) - (o.t ?? o.at)) < 1.0);
-    state.openings.forEach((opening) => {
+    // (r528) 층간 램프 보기(B2 이하)에는 지상 출입구가 없음 → 출입구 표시·그 화살표 안 그림
+    const lowerView = rampViewNow() === "lower";
+    if (!lowerView) state.openings.forEach((opening) => {
       const blocked = blockedOpenings.has(opening.id);
       const both = shared(opening);
       if (both && opening.kind === "out") return;
@@ -531,6 +585,7 @@ export function mountPlan(canvas) {
     // 기둥-칸 이격 치수(0.05m 등)는 확인용 — 화면에는 안 그림 (도면 sheet에서만 필요하면 그쪽에서)
     if (globalThis.__showClearance) drawClearance(ctx);
     drawRoute(ctx);
+    if (gridLinesActive()) drawGridLines(ctx, plate);
   };
 
   canvas.addEventListener("pointerdown", (event) => {
@@ -553,6 +608,38 @@ export function mountPlan(canvas) {
       return;
     }
 
+    // (r525) 층간 U자 찍기 중: 첫 클릭 = 시작점, 두 번째 클릭 = 방향 확정
+    if (uPlace && document.body.dataset.wizard !== "5") uPlace = null;   // 램프 단계를 벗어나면 찍기 끝
+    if (uPlace && event.button === 0) {
+      if (uPlace.phase === "start") {
+        const hit = pickEdge(world, state.plate);
+        if (!hit) { planToast("외곽선(벽) 가까이를 눌러 시작점을 찍어 주세요. (Esc 취소)"); return; }
+        uPlace = { ...uPlace, phase: "dir", edge: hit.edge, s: Math.round(hit.t * 2) / 2 };
+        const pv = uPreviewAt(world) || { dir: 1, t: uCenterFrom(uPlace.groundId, uPlace.edge, uPlace.s, 1) };
+        moveLowerRamp(uPlace.groundId, uPlace.edge, pv.t, { live: true, uDir: pv.dir });
+        planToast("마우스를 시작점의 한쪽으로 움직여 U자가 돌아갈 방향을 고르고, 한 번 더 클릭하면 확정돼요.");
+        return;
+      }
+      const pv = uPreviewAt(world);
+      const { groundId, edge } = uPlace;
+      uPlace = null;
+      if (pv) moveLowerRamp(groundId, edge, pv.t, { live: false, uDir: pv.dir });
+      planToast("U자 층간 램프를 놓았어요. 두 끝(입구·출구)마다 차로가 이어져요.");
+      return;
+    }
+
+    // (r516) 결과 «평면 편집» + 기둥선 켬: 기둥 중심선을 잡으면 그 줄(기둥 전부)을 끌어 옮김
+    if (gridLinesActive() && event.button === 0) {
+      const L = lineAt(world);
+      if (L) {
+        const rng = lineRange(L.axis, L.v);
+        drag = { mode: "gridLine", axis: L.axis, v0: L.v, lo: rng.lo, hi: rng.hi, start: world, idx: rng.idx,
+          orig: rng.idx.map((i) => ({ ...state.columns[i] })), cur: 0, warned: false };
+        canvas.setPointerCapture(event.pointerId);
+        draw();
+        return;
+      }
+    }
     // 추천·결과 단계: 램프·코어·출입구는 못 끔(바꾸려면 「이전」으로 램프·코어 단계에서). 화면 이동만.
     if (document.body.dataset.wizard === "7" || document.body.dataset.wizard === "8") {
       const grabbed = hitGate(world, state.openings) || hitRampDetail(world) || state.cores.some((core) => hit(world, core));
@@ -767,7 +854,7 @@ export function mountPlan(canvas) {
       }
       if (it) {
         const near = (r, pad) => world.x >= r.x - pad && world.x <= r.x + r.w + pad && world.y >= r.y - pad && world.y <= r.y + r.d + pad;
-        if (it.door && near(it.door, 0.6)) {
+        if (false && it.door && near(it.door, 0.6)) {   // (r523) 문 끌기 없앰
           drag = { mode: "coreDoor", index: ci };
           canvas.setPointerCapture(event.pointerId);
           return;
@@ -825,6 +912,14 @@ export function mountPlan(canvas) {
       hoverScreen = { x: event.clientX - r0.left, y: event.clientY - r0.top, world };
       if (!drag && !hoverRaf) hoverRaf = requestAnimationFrame(() => { hoverRaf = 0; draw(); });
     } else if (hoverScreen) hoverScreen = null;
+    if (uPlace && document.body.dataset.wizard !== "5") uPlace = null;
+    if (uPlace && uPlace.phase === "dir" && world && !drag) {
+      const pv = uPreviewAt(world);
+      const cur = state.lowerRampOverrides?.[uPlace.groundId];
+      if (pv && !(cur && cur.t === pv.t && cur.uDir === pv.dir && cur.edge === uPlace.edge)) {
+        moveLowerRamp(uPlace.groundId, uPlace.edge, pv.t, { live: true, uDir: pv.dir });
+      }
+    }
     const readout = document.getElementById("readout");
     if (world && Number.isFinite(world.x) && Number.isFinite(world.y)) {
       readout.textContent = `X ${world.x.toFixed(1)}  Y ${world.y.toFixed(1)} m`;
@@ -835,7 +930,28 @@ export function mountPlan(canvas) {
       const side = (state.corePlaced || state.coreSet) ? coreEdgeAt(world) : null;
       canvas.style.cursor = side ? (side.side.length === 2 ? (side.side === "ne" || side.side === "sw" ? "nesw-resize" : "nwse-resize") : side.side === "w" || side.side === "e" ? "ew-resize" : "ns-resize") : "";
     } else if (canvas.style.cursor && !(drag && drag.mode === "coreResize")) canvas.style.cursor = "";
+    if (!drag && world && gridLinesActive()) {
+      const L = lineAt(world);
+      canvas.style.cursor = L ? (L.axis === "x" ? "ew-resize" : "ns-resize") : "";
+    }
     if (!drag || !world) return;
+    if (drag.mode === "gridLine") {
+      const raw = drag.axis === "x" ? world.x - drag.start.x : world.y - drag.start.y;
+      let d = Math.max(drag.lo, Math.min(drag.hi, raw));
+      d = d >= 0 ? Math.floor(d * 100 + 1e-6) / 100 : Math.ceil(d * 100 - 1e-6) / 100;   // 1cm 단위(범위 안쪽으로)
+      const out = raw > drag.hi + 0.02 || raw < drag.lo - 0.02;
+      if (out && !drag.warned) {
+        planToast(`여기서 더 옮기면 기둥이 주차칸·차로·코어·램프에 닿아 배치가 바뀌어요. 이 줄은 ${fmtShift(drag.lo)} ~ ${fmtShift(drag.hi)}m까지만 옮길 수 있어요.`);
+        drag.warned = true;
+      } else if (!out) drag.warned = false;
+      drag.cur = d;
+      drag.idx.forEach((i, k) => {
+        const o = drag.orig[k];
+        state.columns[i] = drag.axis === "x" ? { ...o, x: Math.round((o.x + d) * 1000) / 1000 } : { ...o, y: Math.round((o.y + d) * 1000) / 1000 };
+      });
+      draw();
+      return;
+    }
     if (drag.mode === "coreResize") {
       const { gx, gy } = coreGridLines(state.plate);
       const o = drag.orig; const MIN = 3.5;
@@ -958,6 +1074,16 @@ export function mountPlan(canvas) {
   });
 
   canvas.addEventListener("pointerup", (event) => {
+    if (drag?.mode === "gridLine") {
+      const d = drag.cur || 0;
+      if (Math.abs(d) >= 0.005) {
+        addGridLineMove(drag.axis, drag.v0, drag.v0 + d);
+        planToast(`기둥 줄을 ${drag.axis === "x" ? "좌우" : "위아래"}로 ${fmtShift(d)}m 옮겼어요.`);
+      }
+      drag = null;
+      emit();
+      return;
+    }
     if (drag?.mode === "core" && drag.itemClick && Math.hypot(event.clientX - drag.sx, event.clientY - drag.sy) < 4) {
       itemSel = drag.itemClick;   // 그냥 클릭 → 그 승강기·계단 선택(↻ 회전 버튼)
       drag = null;
@@ -1064,6 +1190,16 @@ export function mountPlan(canvas) {
   }
 
   window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && uPlace) {
+      const { groundId, prev } = uPlace;
+      uPlace = null;
+      if (prev && prev.edge) {
+        state.lowerRampOverrides = { ...(state.lowerRampOverrides || {}), [groundId]: { ...prev } };
+        moveLowerRamp(groundId, prev.edge, prev.t, { live: false, uDir: prev.uDir ?? null });
+      }
+      planToast("U자 찍기를 취소했어요.");
+      return;
+    }
     if (event.key !== "Delete" && event.key !== "Backspace") return;
     if (state.selection?.type !== "plateVertex") return;
     const poly = (state.parkPolygon || []).slice();
@@ -1503,7 +1639,9 @@ function drawRoute(ctx) {
     ctx.strokeStyle = "#8a4b12";
     ctx.fillStyle = "#8a4b12";
     ctx.lineWidth = 1.2 / camera.scale;
+    const lowerView = rampViewNow() === "lower";
     drives.forEach((segment) => {
+      if (lowerView && (segment.gate || segment.onRamp)) return;   // 지상 출입구에서 들어오는 화살표
       ctx.beginPath();
       ctx.moveTo(segment.x1, segment.y1);
       ctx.lineTo(segment.x2, segment.y2);
@@ -1984,7 +2122,7 @@ function drawCoreInterior(ctx, interior, scale) {
     }
     label(ctx, st.label && st.label !== "ST" ? `계단${st.label.slice(2)}` : "계단", st.x + st.w / 2, st.y + st.d / 2, "#334155", st.w, st.d);
   });
-  if (interior.door) {
+  if (false && interior.door) {   // (r523) 문 표시 없앰
     const d = interior.door;
     ctx.strokeStyle = "#0f766e";
     ctx.lineWidth = 2.4 / (scale || 12);
@@ -2154,5 +2292,107 @@ function paintNorth(ctx, rect) {
   ctx.font = "12px Segoe UI, Malgun Gothic, sans-serif";
   ctx.textAlign = "center";
   ctx.fillText("N", 0, -26);
+  ctx.restore();
+}
+
+
+// ── (r516) 결과 «평면 편집»: 기둥선(기둥 중심을 이은 선) 보기·끌어 옮기기 ──
+function gridLinesActive() {
+  return typeof document !== "undefined" && document.body.dataset.wizard === "8" && Boolean(state.showGridLines)
+    && state.resultTab !== "sheet" && state.resultTab !== "model" && (state.columns || []).length > 0;
+}
+function fmtShift(v) {
+  const r = Math.round(v * 100) / 100;
+  return `${r > 0 ? "+" : ""}${r.toFixed(2)}`;
+}
+/** 기둥 중심 x·y 값 묶음(같은 줄 = 중심 차 3cm 이내) */
+function columnLines() {
+  const group = (vals) => {
+    const out = [];
+    vals.slice().sort((a, b) => a - b).forEach((v) => {
+      const last = out[out.length - 1];
+      if (last && Math.abs(v - last.v) <= 0.03) { last.n += 1; } else out.push({ v, n: 1 });
+    });
+    return out;
+  };
+  const cols = state.columns || [];
+  return {
+    xs: group(cols.map((c) => c.x + c.w / 2)),
+    ys: group(cols.map((c) => c.y + c.d / 2)),
+  };
+}
+function lineAt(world) {
+  const P = state.plate;
+  if (!P || world.x < -0.5 || world.y < -0.5 || world.x > P.width + 0.5 || world.y > P.depth + 0.5) return null;
+  const tol = Math.max(0.25, 7 / (camera.scale || 12));
+  const { xs, ys } = columnLines();
+  let best = null;
+  xs.forEach((l) => { const dd = Math.abs(world.x - l.v); if (dd <= tol && (!best || dd < best.dd)) best = { axis: "x", v: l.v, dd }; });
+  ys.forEach((l) => { const dd = Math.abs(world.y - l.v); if (dd <= tol && (!best || dd < best.dd)) best = { axis: "y", v: l.v, dd }; });
+  return best;
+}
+/** 이 줄 기둥들이 배치(주차칸·차로·코어·램프·외벽)에 안 닿고 움직일 수 있는 범위 [lo, hi] */
+function lineRange(axis, v) {
+  const P = state.plate;
+  const clr = P && P.minClear != null ? Number(P.minClear) : 0.05;
+  const cols = state.columns || [];
+  const idx = [];
+  cols.forEach((c, i) => { const cc = axis === "x" ? c.x + c.w / 2 : c.y + c.d / 2; if (Math.abs(cc - v) <= 0.03) idx.push(i); });
+  const obs = [];
+  (state.stalls || []).forEach((r) => obs.push(r));
+  (state.aisles || []).forEach((r) => obs.push(r));
+  (state.cores || []).forEach((r) => obs.push(r));
+  try {
+    const mode = state.lowerRampMode || (P && P.lowerRampMode) || "alternate";
+    [0, 1].forEach((lv) => rampsForLevel(state.ramps, P, lv, mode, state.lowerRampOverrides).forEach((r) => {
+      let sh = null; try { sh = rampShape(r, P); } catch (e) { sh = null; }
+      const pcs = sh && sh.pieces && sh.pieces.length ? sh.pieces : [sh && Number.isFinite(sh.x) ? sh : (sh && sh.footprint) || rampFootprint(r, P)];
+      pcs.filter(Boolean).forEach((q) => obs.push(q));
+    }));
+  } catch (e) { /* 램프 없음 */ }
+  let lo = -Infinity; let hi = Infinity;
+  idx.forEach((i) => {
+    const c = cols[i];
+    const a0 = axis === "x" ? c.x : c.y; const a1 = a0 + (axis === "x" ? c.w : c.d);
+    const b0 = axis === "x" ? c.y : c.x; const b1 = b0 + (axis === "x" ? c.d : c.w);
+    lo = Math.max(lo, -a0); hi = Math.min(hi, (axis === "x" ? P.width : P.depth) - a1);   // 외벽 안
+    obs.forEach((o) => {
+      if (!o || !(o.w > 0) || !(o.d > 0)) return;
+      const o0 = axis === "x" ? o.x : o.y; const o1 = o0 + (axis === "x" ? o.w : o.d);
+      const p0 = axis === "x" ? o.y : o.x; const p1 = p0 + (axis === "x" ? o.d : o.w);
+      if (Math.min(b1, p1) - Math.max(b0, p0) <= -clr + 1e-6) return;   // 옆으로 비켜 있음(움직여도 안 만남)
+      if (o0 >= a1 - 1e-6) hi = Math.min(hi, o0 - clr - a1);
+      else if (o1 <= a0 + 1e-6) lo = Math.max(lo, o1 + clr - a0);
+      // 이미 겹쳐 있는 것(코어 벽 안 기둥 등)은 범위를 안 줄임
+    });
+  });
+  if (!idx.length) { lo = 0; hi = 0; }
+  return { idx, lo: Math.min(0, lo), hi: Math.max(0, hi) };
+}
+function drawGridLines(ctx, plate) {
+  const { xs, ys } = columnLines();
+  const active = drag && drag.mode === "gridLine" ? drag : null;
+  ctx.save();
+  ctx.lineWidth = 1.1 / camera.scale;
+  ctx.setLineDash([0.9, 0.5]);
+  ctx.strokeStyle = "rgba(196, 64, 48, 0.75)";
+  const cur = (axis, v) => (active && active.axis === axis && Math.abs(active.v0 - v) <= 0.03 ? active.v0 + active.cur : v);
+  xs.forEach((l) => { if (active && active.axis === "x" && Math.abs((active.v0 + active.cur) - l.v) <= 0.03) return; line(ctx, l.v, -0.8, l.v, plate.depth + 0.8); });
+  ys.forEach((l) => { if (active && active.axis === "y" && Math.abs((active.v0 + active.cur) - l.v) <= 0.03) return; line(ctx, -0.8, l.v, plate.width + 0.8, l.v); });
+  if (active) {
+    const v = active.v0 + active.cur;
+    ctx.setLineDash([]);
+    ctx.lineWidth = 2.4 / camera.scale;
+    ctx.strokeStyle = "#1f5fae";
+    if (active.axis === "x") line(ctx, v, -0.8, v, plate.depth + 0.8); else line(ctx, -0.8, v, plate.width + 0.8, v);
+    // 움직일 수 있는 범위(옅은 띠)
+    ctx.fillStyle = "rgba(31, 95, 174, 0.08)";
+    if (active.axis === "x") ctx.fillRect(active.v0 + active.lo, -0.8, active.hi - active.lo, plate.depth + 1.6);
+    else ctx.fillRect(-0.8, active.v0 + active.lo, plate.width + 1.6, active.hi - active.lo);
+    const lx = active.axis === "x" ? v : plate.width + 2.2;
+    const ly = active.axis === "x" ? plate.depth + 1.8 : v;
+    label(ctx, `${fmtShift(active.cur)} m`, lx, ly, "#1f5fae");
+  }
+  void cur;
   ctx.restore();
 }

@@ -1,23 +1,23 @@
-import { CLEAR_HEIGHT, SLAB_T, clearHeightOf, requiredClearHeight, minStraightRampLength, rampPositionCheck, rampShape, rampTransitions, recommendCoreCells, stallsPerBay, edgeGap, coreGridLines, rampKeepOut, coreSpecOf, coreSpecFit, pickCoreDoorSide } from "./layout.js?v=496";
-import { housingAreaDivisor, uses, zoneFactors, zoneUseStatus } from "./parkingRules.js?v=496";
-import { drawThumb, invalidatePlanFit, mountPlan } from "./plan.js?v=496";
-import { stallRuleTargets } from "./stallTypes.js?v=496";
+import { CLEAR_HEIGHT, SLAB_T, clearHeightOf, requiredClearHeight, minStraightRampLength, rampPositionCheck, rampShape, rampTransitions, recommendCoreCells, stallsPerBay, edgeGap, coreGridLines, rampKeepOut, coreSpecOf, coreSpecFit, pickCoreDoorSide } from "./layout.js?v=529";
+import { housingAreaDivisor, uses, zoneFactors, zoneUseStatus } from "./parkingRules.js?v=529";
+import { drawThumb, invalidatePlanFit, mountPlan, startUPlace } from "./plan.js?v=529";
+import { stallRuleTargets } from "./stallTypes.js?v=529";
 import {
   plateDimsFromPolygon, presetChamferRect, presetL, presetTrapezoid, presetU,
   rectPolygon, validatePolygon, normalizePolygon, offsetPolygon, polygonArea, edgeLengths,
-} from "./polygon.js?v=496";
-import { eumLandUrl, localizer, lookupZoning, lookupZoningAt, outerRings, parcelAt, regionFromAddress, roadAccess } from "./zoning.js?v=496";
-import { openSketch, closeSketch, sketchOpen } from "./sketch.js?v=496";
-import { addBuilding, addCore, addStairCore, applyVariant, autoPlaceCore, buildingOfCore, clearParkPolygon, coreLabel, currentStallRules, demandResult, editRampModules, emit, generatePlate, loadReference, optimizeLayout, parseSpans, placeOverlapExample, placeSplitExample, pinLowerRampOverrides, preparePlateShell, readyFor3d, issueGroups, rampFallback, rampModuleInfo, recommendLayouts, removeBuilding, removeSelection, rotateSelectedRamp, totalStallShortages, gridCombos, adoptGridResults, axisGridCandidates, applyGridChoice, setGridOptions, gridKeyNow, snapAllCores, centeredGrid, setCoreSize, placeCoreNow, addCoreSized, setCoreSpec, deleteCoreAt, setCoreDoor, previewCoreSized, selectCore, selectItem, selectedOpening, selectedRamp, setParkPolygon, setReveal, setSiteType, setStep, setTool, state, subscribe, summary, syncPlateMeta, updateBuilding, updateCore, updateCoreArea, updateEntranceWidth, updateRampSize, updateSiteMargins, plateFromState, rebuildLayout, refitRampForms } from "./state.js?v=496";
+} from "./polygon.js?v=529";
+import { eumLandUrl, localizer, lookupZoning, lookupZoningAt, outerRings, parcelAt, regionFromAddress, roadAccess } from "./zoning.js?v=529";
+import { openSketch, closeSketch, sketchOpen } from "./sketch.js?v=529";
+import { addBuilding, unplacedBuildings, addCore, addStairCore, applyVariant, autoPlaceCore, buildingOfCore, clearParkPolygon, coreLabel, currentStallRules, demandResult, editRampModules, emit, generatePlate, loadReference, optimizeLayout, parseSpans, placeOverlapExample, placeSplitExample, pinLowerRampOverrides, preparePlateShell, readyFor3d, issueGroups, rampFallback, rampModuleInfo, recommendLayouts, removeBuilding, removeSelection, rotateSelectedRamp, totalStallShortages, gridCombos, adoptGridResults, axisGridCandidates, applyGridChoice, setGridOptions, gridKeyNow, snapAllCores, centeredGrid, setCoreSize, placeCoreNow, addCoreSized, setCoreSpec, deleteCoreAt, setCoreDoor, previewCoreSized, selectCore, selectItem, selectedOpening, selectedRamp, setParkPolygon, setReveal, setSiteType, setStep, setTool, state, subscribe, summary, syncPlateMeta, updateBuilding, updateCore, updateCoreArea, updateEntranceWidth, updateRampSize, updateSiteMargins, plateFromState, rebuildLayout, refitRampForms } from "./state.js?v=529";
 let lastFitSlide = 0;   // 평면 카메라 맞춤을 마지막으로 한 단계
 
 // 시트·DXF·주변지도는 클릭 시에만 불러 초기 로딩을 줄인다.
 let sheetMod = null;
 let dxfMod = null;
 let contextMod = null;
-const loadSheet = () => (sheetMod ||= import("./sheet.js?v=496"));
-const loadDxf = () => (dxfMod ||= import("./dxfExport.js?v=496"));
-const loadContext = () => (contextMod ||= import("./context.js?v=496"));
+const loadSheet = () => (sheetMod ||= import("./sheet.js?v=529"));
+const loadDxf = () => (dxfMod ||= import("./dxfExport.js?v=529"));
+const loadContext = () => (contextMod ||= import("./context.js?v=529"));
 async function closeContext() {
   const m = await loadContext();
   return m.closeContext();
@@ -412,7 +412,7 @@ async function rescoreGridsForCores() {
   const idx = opts.map((_, i) => i);
   const n = Math.max(1, Math.min(idx.length, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=496", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=529", import.meta.url), { type: "module" }));
   const ch = Array.from({ length: n }, () => []);
   idx.forEach((i, k) => ch[k % n].push(i));
   const key = coresKey();
@@ -451,7 +451,15 @@ $("lower-ramp-form").addEventListener("change", () => {
     });
   }
   refreshRampFormsOnly();
+  // (r525) U자를 고르면 바로 «시작점 클릭 → 방향 고르기»로 찍게 함
+  if (state.lowerRampForm === "outer9090" && state.ramps?.length) startUPlace(state.ramps[0].id);
+  syncUPlaceBtn();
 });
+function syncUPlaceBtn() {
+  const b = $("lower-u-place");
+  if (b) b.hidden = (state.lowerRampForm || "auto") !== "outer9090";
+}
+$("lower-u-place")?.addEventListener("click", () => { if (state.ramps?.length) startUPlace(state.ramps[0].id); });
 // 평면에 출입·층간 램프 중 무엇을 보일지(겹쳐 보이지 않게). 고치는 쪽으로 자동 전환.
 function setRampView(v) {
   if (v === "both") v = "entry";
@@ -516,7 +524,7 @@ let workerSeq = 0;
 function runInWorker(op, args = []) {
   return new Promise((resolve, reject) => {
     try {
-      if (!worker) worker = new Worker(new URL("./worker.js?v=496", import.meta.url), { type: "module" });
+      if (!worker) worker = new Worker(new URL("./worker.js?v=529", import.meta.url), { type: "module" });
     } catch (error) { reject(error); return; }
     const id = ++workerSeq;
     let snap;
@@ -557,7 +565,7 @@ async function searchGridsParallel() {
   snap0.variants = []; snap0.stalls = [];
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=496", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=529", import.meta.url), { type: "module" }));
   const runBatch = async (combos) => {
     const chunks = Array.from({ length: n }, () => []);
     combos.forEach((c, i) => chunks[i % n].push(c));
@@ -583,9 +591,15 @@ async function searchGridsParallel() {
   const best1 = s1.slice().sort((p, q) => q.score - p.score)[0];
   const stage2 = [];
   const bx = best1 ? best1.cx : strip(ux[0]); const by = best1 ? best1.cy : strip(uy[0]);
-  mx.forEach((cx) => stage2.push({ cx: strip(cx), cy: by }));
-  my.forEach((cy) => stage2.push({ cx: bx, cy: strip(cy) }));
-  mx.slice(0, 2).forEach((cx) => my.slice(0, 2).forEach((cy) => stage2.push({ cx: strip(cx), cy: strip(cy) })));
+  // (r502) 확장형 후보(8.4 섞은 간격)는 반대 방향 일정 간격 후보 전부와 짝지어 봄(확장형 칸이 어느 방향 줄에 들어갈지 모르므로)
+  {
+    const ex = xs.filter((c) => c.ext); const ey = ys.filter((c) => c.ext);
+    ex.forEach((cx) => uy.forEach((cy) => stage2.push({ cx: strip(cx), cy: strip(cy) })));
+    ey.forEach((cy) => ux.forEach((cx) => stage2.push({ cx: strip(cx), cy: strip(cy) })));
+  }
+  mx.filter((c) => !c.ext).forEach((cx) => stage2.push({ cx: strip(cx), cy: by }));
+  my.filter((c) => !c.ext).forEach((cy) => stage2.push({ cx: bx, cy: strip(cy) }));
+  mx.filter((c) => !c.ext).slice(0, 2).forEach((cx) => my.filter((c) => !c.ext).slice(0, 2).forEach((cy) => stage2.push({ cx: strip(cx), cy: strip(cy) })));
   // 벽에서 띄운 격자(첫 기둥 줄을 벽에서 1.2~6m 안쪽 — 외벽·캔틸레버로 받음): 1단계 1등 간격 기준
   {
     const one = (c) => (c && c.seq && c.seq.length === 1 ? c.seq[0] : null);
@@ -599,7 +613,10 @@ async function searchGridsParallel() {
   }
   // 1단계가 오래 걸린 큰 평면은 섞은 간격을 줄여서
   const took = Date.now() - tStart;
-  const nExtra = stage2.filter((c) => /띄움/.test(c.cx.label) || /띄움/.test(c.cy.label)).length;
+  // (r502) 확장형 8.4 후보도 큰 평면에서 잘리지 않게 앞쪽(띄움 후보와 함께)으로
+  const keepRe = /띄움|확장형/;
+  stage2.sort((p, q) => (keepRe.test(q.cx.label) || keepRe.test(q.cy.label) ? 1 : 0) - (keepRe.test(p.cx.label) || keepRe.test(p.cy.label) ? 1 : 0));
+  const nExtra = stage2.filter((c) => keepRe.test(c.cx.label) || keepRe.test(c.cy.label)).length;
   const stage2b = (huge || took > LIMIT) ? stage2.slice(0, nExtra) : (took > LIMIT / 2 ? stage2.slice(0, Math.max(nExtra + 2, Math.ceil(stage2.length / 3))) : stage2);
   busyLabel = `기둥 격자 찾는 중… (2/3 섞은 간격 ${stage2b.length}가지)`;
   const s2 = stage2b.length ? await runBatch(stage2b) : [];
@@ -607,13 +624,21 @@ async function searchGridsParallel() {
   const all12 = s1.concat(s2).sort((p, q) => q.score - p.score);
   const seenK = new Set();
   const top6 = all12.filter((r) => { const k = `${r.cx.label}|${r.cy.label}`; if (seenK.has(k)) return false; seenK.add(k); return true; })
-    .slice(0, huge ? 2 : (Date.now() - tStart > LIMIT ? 3 : 6)).map((r) => ({ cx: r.cx, cy: r.cy, cores: r.cores }));
+    .slice(0, huge ? 4 : (Date.now() - tStart > LIMIT ? 4 : 6)).map((r) => ({ cx: r.cx, cy: r.cy, cores: r.cores }));
   busyLabel = `기둥 격자 찾는 중… (3/3 코어를 칸에 맞춰 확인 ${top6.length}가지)`;
   const chunks3 = Array.from({ length: n }, () => []);
   top6.forEach((c, i) => chunks3[i % n].push(c));
   const v3 = (await Promise.all(chunks3.map((c, i) => (c.length ? callGridWorker(gridPool[i], "gridVerify", snap0, [c]) : [])))).flat();
   stopGridPool();
   setGridOptions(v3.length ? v3 : s1.concat(s2));
+  // (r502) 추천 단계에서 실제 코어로 다시 비교할 후보: 1·2단계 상위 4 + 확장형 상위 4(빠른 점수는 예전 엔진 기준이라 순위가 틀릴 수 있음)
+  {
+    const seenC = new Set();
+    const uniq = s1.concat(s2).sort((p, q) => q.score - p.score).filter((r) => { const k = `${r.cx.label}|${r.cy.label}`; if (seenC.has(k)) return false; seenC.add(k); return true; });
+    const isExt = (r) => /확장형/.test(r.cx.label) || /확장형/.test(r.cy.label);
+    state.gridCandsAll = uniq.filter((r) => !isExt(r)).slice(0, 4).concat(uniq.filter(isExt).slice(0, 4))
+      .map((r) => ({ cx: { seq: r.cx.seq.slice(), label: r.cx.label }, cy: { seq: r.cy.seq.slice(), label: r.cy.label } }));
+  }
   if (state.gridOptions && state.gridOptions.length) applyGridChoice(0);
 }
 
@@ -623,7 +648,7 @@ async function recommendParallel() {
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   const snap = structuredClone(state);
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=496", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=529", import.meta.url), { type: "module" }));
   const runBatch = async (combos) => {
     const chunks = Array.from({ length: n }, () => []);
     combos.forEach((c, i) => chunks[i % n].push(c));
@@ -837,6 +862,36 @@ function setWizard(next, { silent = false } = {}) {
     state.metrics = null;
     state.noLoopVariant = false;
   }
+  // (r514) 뒤 단계(램프~결과)에서 크기 단계로 돌아오면 뒤 단계에서 정한 것(램프·코어·기둥 격자·배치)을 전부 처음부터
+  if (next === 3 && wizardSlide > 3) {
+    state.stalls = []; state.aisles = []; state.columns = []; state.drives = []; state.route = [];
+    state.variants = []; state.walkways = []; state.issues = []; state.allStalls = null;
+    state.columnConflicts = []; state.clearance = []; state.metrics = null; state.noLoopVariant = false;
+    state.rampStartSet = false;
+    state.cores = [];
+    state.coreIndex = 0;
+    state.corePlaced = false;
+    state.coreSet = false;
+    state.coreNoLoop = false;
+    state.corePreview = null;
+    state.selection = null;
+    state.gridOptions = null;
+    state.gridChosen = null;
+    state.gridCands = null;
+    state.gridCandsAll = null;
+    state.gridKey = "";
+    state.spansX = "";
+    state.spansY = "";
+    state.extStrips = null;
+    state.removedCols = [];
+    state.removedStalls = [];
+    state.lowerRampOverrides = {};
+    state.lastShapeKey = "";
+    state.gridLineMoves = [];
+    // 평면·램프도 처음 상태로 — 다음 단계로 갈 때 preparePlateShell이 새로 만듦(처음부터 한 것과 똑같은 결과가 나오게)
+    state.ramps = [];
+    state.plate = null;
+  }
   // (2026-12-01) 크기 단계에서 주차장 크기·모양·층고를 바꾸고 넘어가면, 그 전에 찍은 램프·코어·격자는 새로 정하게
   if (wizardSlide === 3 && next > 3) {
     const shapeKey = `${state.parkWidth}x${state.parkDepth}|${(state.parkPolygon || []).map((p) => `${(+p.x).toFixed(2)},${(+p.y).toFixed(2)}`).join(";")}|${state.floorHeight}`;
@@ -895,9 +950,13 @@ function setWizard(next, { silent = false } = {}) {
 
   // 7단계: 램프·코어 설정이 끝난 뒤 주차장을 생성하고 추천 3안 탐색
   if (next === 7) {
-    if (state.siteType !== "complex" && !state.corePlaced) {
+    const left = unplacedBuildings();
+    if (!state.corePlaced || left.length) {
       const n = $("core-place-note");
-      if (n) { n.textContent = "먼저 코어 크기를 고르고 「코어 추가」를 눌러 주세요."; n.classList.add("error"); }
+      const msg = state.siteType === "complex"
+        ? `동 ${state.buildings.length}개 중 ${state.buildings.length - left.length}개를 놓았어요. 「동 추가」로 ${left.map((b) => b.name).join("·")} 코어를 놓아 주세요.`
+        : "먼저 코어 크기를 고르고 「코어 추가」를 눌러 주세요.";
+      if (n) { n.textContent = msg; n.classList.add("error"); }
       $("core-add2")?.focus();
       return;
     }
@@ -911,7 +970,7 @@ function setWizard(next, { silent = false } = {}) {
 
   // 6단계(코어): 들어갈 때 기둥 격자 후보를 계산(평면·램프가 바뀌었을 때만) → 1등 격자를 깔고 코어를 그 칸에 맞춤
   if (next === 6 && state.plate && wizardSlide < 6) {
-    if (state.columnAuto && state.siteType !== "complex" && typeof Worker !== "undefined" && state.gridKey !== gridKeyNow()) {
+    if (state.columnAuto && typeof Worker !== "undefined" && state.gridKey !== gridKeyNow()) {
       busy("램프 위치에 맞는 기둥 격자를 찾는 중…", () => {}, searchGridsParallel, enter);
       return;
     }
@@ -1200,8 +1259,11 @@ $("core-add2")?.addEventListener("click", () => {
   busy("코어 놓을 자리 찾는 중…", () => {}, async () => {
     found = state.gridOnly !== false ? null : await searchCoreSpot(W, D);   // 고정 모드는 격자 칸 후보에서 찾음(addCoreSized)
     addCoreSized(W, D, spec, found);
-    busyLabel = "놓은 코어로 격자 후보 다시 비교하는 중…";
-    await rescoreGridsForCores();
+    // (r509) 단지형은 동을 다 놓았을 때 한 번만 다시 비교 — 중간 결과는 다음 동을 놓으면 버려져서(동마다 17초씩 낭비)
+    if (state.siteType !== "complex" || unplacedBuildings().length === 0) {
+      busyLabel = "놓은 코어로 격자 후보 다시 비교하는 중…";
+      await rescoreGridsForCores();
+    }
   }, () => {
     render();
     requestAnimationFrame(() => { const fit = $("fit"); if (fit) fit.click(); });
@@ -1279,7 +1341,7 @@ async function searchCoreSpot(W, D) {
   snap.variants = []; snap.stalls = [];
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=496", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=529", import.meta.url), { type: "module" }));
   const runSpots = async (list, full = false, lite = false) => {
     if (!list.length) return [];
     const ch = Array.from({ length: n }, () => []);
@@ -1524,10 +1586,10 @@ function renderCoreSection() {
   const fn = $("core-fit-note");
   fn.classList.toggle("error", !fit.ok);
   fn.textContent = fit.ok && fit.folded
-    ? `들어가요 — 한 줄로는 안 돼서 두 줄로 놓았어요 (문 벽 방향 한 줄 필요 ${fit.needAlong.toFixed(1)}m / 코어 ${fit.along.toFixed(1)}m)`
+    ? `들어가요 — 한 줄로는 안 돼서 두 줄로 놓았어요 (한 줄 필요 ${fit.needAlong.toFixed(1)}m / 코어 ${fit.along.toFixed(1)}m)`
     : fit.ok
-    ? `들어가요 — 문 벽 방향 ${fit.needAlong.toFixed(1)}/${fit.along.toFixed(1)}m, 깊이 ${fit.needDepth.toFixed(1)}/${fit.depth.toFixed(1)}m`
-    : `코어보다 커요 — 문 벽 방향 필요 ${fit.needAlong.toFixed(1)}m(코어 ${fit.along.toFixed(1)}m), 깊이 필요 ${fit.needDepth.toFixed(1)}m(코어 ${fit.depth.toFixed(1)}m). 빨간 글씨가 아닌 쪽으로 문을 옮기거나, 줄이거나 코어를 키우세요.`;
+    ? `들어가요 — 가로 ${fit.needAlong.toFixed(1)}/${fit.along.toFixed(1)}m, 깊이 ${fit.needDepth.toFixed(1)}/${fit.depth.toFixed(1)}m`
+    : `코어보다 커요 — 가로 필요 ${fit.needAlong.toFixed(1)}m(코어 ${fit.along.toFixed(1)}m), 깊이 필요 ${fit.needDepth.toFixed(1)}m(코어 ${fit.depth.toFixed(1)}m). 승강기·계단을 줄이거나 코어를 키우세요.`;
 }
 $("auto-core").addEventListener("click", () => busy("코어 자리 찾는 중…", autoPlaceCore, "autoCore"));
 $("close-core-dialog").addEventListener("click", () => $("core-dialog").close());
@@ -1636,7 +1698,7 @@ $("building-rows").addEventListener("click", (event) => {
   if (!btn) return;
   removeBuilding(Number(btn.dataset.remove));
 });
-["building-floors", "building-tower-w", "building-tower-d", "building-block-under"].forEach((id) => {
+["building-floors"].forEach((id) => {
   const el = $(id);
   if (!el) return;
   el.addEventListener("change", () => {
@@ -1650,10 +1712,12 @@ $("building-rows").addEventListener("click", (event) => {
 });
 $("core-pick").addEventListener("change", () => selectCore(Number($("core-pick").value)));
 $("play-build").addEventListener("click", playBuild);
-$("show-conflicts").addEventListener("click", () => {
-  state.debugColumns = !state.debugColumns;
+// (r516) 결과 «평면 편집»: 기둥선(기둥 중심선) 켜기/끄기 — 켜면 선을 끌어 한 줄씩 옮김
+$("grid-lines")?.addEventListener("click", () => {
+  state.showGridLines = !state.showGridLines;
   emit();
 });
+// (r513) «충돌 칸» 버튼 뺌(고정 격자 엔진에선 기둥에 부딪혀 빠지는 칸이 거의 없음)
 $("overlay-file").addEventListener("change", (event) => {
   const file = event.target.files && event.target.files[0];
   if (!file) return;
@@ -1840,7 +1904,7 @@ function playBuild() {
 
 async function ensureScene() {
   if (!sceneMount) {
-    sceneMount = import("./scene.js?v=496")
+    sceneMount = import("./scene.js?v=529")
       .then((module) => {
         const root = $("scene-root");
         if (!root) throw new Error("scene-root 없음");
@@ -2006,7 +2070,8 @@ function rankTopRecommendations(variants, limit = 3) {
     const m = variant.metrics || {};
     const ok = m.valid && !(m.deadEnds > 0);
     const voidA = Number(m.voidArea) || 0;
-    const total = (ok ? 1e9 : 0) + (m.stalls || 0) * 1e5 - voidA;
+    // (r502) 확장형 30%를 채운 안 우선
+    const total = (ok ? 1e9 : 0) + (m.extShort > 0 ? 0 : 5e8) + (m.stalls || 0) * 1e5 - voidA;
     const reasons = [ok ? "동선·막다른 차로 검사 통과" : "검사 탈락", `주차 ${m.stalls || 0}대`, `빈 땅 ${voidA}㎡`];
     return { index, variant, total, reasons, priorities };
   });
@@ -2168,6 +2233,11 @@ function render() {
   if ($("dxf-tools")) $("dxf-tools").hidden = !showSheet;
   $("reset-camera").hidden = showSheet || !showModel;
   if ($("tab-plan")) $("tab-plan").classList.toggle("on", !showSheet && !showModel);
+  if ($("grid-lines")) {
+    const glOn = wizardSlide === 8 && !showSheet && !showModel;
+    $("grid-lines").hidden = !glOn;
+    $("grid-lines").classList.toggle("on", Boolean(state.showGridLines));
+  }
   if ($("tab-model")) $("tab-model").classList.toggle("on", showModel);
   if ($("tab-sheet")) $("tab-sheet").classList.toggle("on", showSheet);
   syncPlateShapeTabs();
@@ -2312,6 +2382,7 @@ function render() {
     }
   }
   if (document.activeElement !== $("ramp-form")) $("ramp-form").value = state.rampForm || "auto";
+  if ($("lower-u-place")) $("lower-u-place").hidden = (state.lowerRampForm || "auto") !== "outer9090";
   if ($("lower-ramp-form") && document.activeElement !== $("lower-ramp-form")) {
     $("lower-ramp-form").value = state.lowerRampForm || "auto";
   }
@@ -2352,7 +2423,7 @@ function render() {
     ["동선 연결", state.plate ? (info.connected ? "연결" : "끊김") : "—"],
   ];
   if (state.siteType === "complex" && info.buildingCount) {
-    rows.splice(1, 0, ["단지 구성", `동 ${info.buildingCount}개 · 최고 ${info.maxBuildingFloors}층 · 계단 코어 ${info.stairCores}개`]);
+    rows.splice(1, 0, ["단지 구성", `동 ${info.buildingCount}개${info.stairCores ? ` · 계단 코어 ${info.stairCores}개` : ""}`]);
   }
   renderBuildingList();
   document.querySelectorAll('input[name="site-type"]').forEach((radio) => {
@@ -2361,6 +2432,10 @@ function render() {
   $("complex-hint").hidden = state.siteType !== "complex";
   $("building-list-wrap").hidden = state.siteType !== "complex";
   $("add-core").textContent = state.siteType === "complex" ? "동 추가" : "코어 추가";
+  if ($("core-add2")) {
+    const nextB = unplacedBuildings()[0];
+    $("core-add2").textContent = state.siteType === "complex" ? (nextB ? `동 추가 (${nextB.name})` : "동 추가") : "코어 추가";
+  }
   {
     const cur = state.cores?.[state.coreIndex ?? 0];
     const bCount = (state.cores || []).filter((c) => (c.kind || "building") !== "stair").length;
@@ -2530,7 +2605,7 @@ function render() {
       ? "이 배치로 3D 모델을 만듭니다."
       : `3D 불가: ${(errors.length ? errors : ["평면·주차칸·램프·코어를 확인하세요."]).join(" / ")}`;
   }
-  $("show-conflicts").classList.toggle("on", state.debugColumns);
+  $("show-conflicts")?.classList.toggle("on", state.debugColumns);
 
   const stageText = ["", "외곽 주차칸", "순환 차로", "내부 베이", "기둥", "코어 우회", "동선 화살표"];
   let statusText = WIZARD_LABELS[wizardSlide] || "";
@@ -2564,10 +2639,6 @@ function renderCorePick() {
   if (fields) {
     fields.hidden = !building;
     if (building) {
-      setIfIdle($("building-floors"), building.floors);
-      setIfIdle($("building-tower-w"), building.tower.w);
-      setIfIdle($("building-tower-d"), building.tower.d);
-      if (document.activeElement !== $("building-block-under")) $("building-block-under").checked = Boolean(building.blockUnder);
     }
   }
 }
@@ -2582,10 +2653,6 @@ function renderBuildingList() {
   body.innerHTML = state.buildings.map((b) => `
     <tr data-id="${b.id}">
       <td><input data-key="name" type="text" value="${escapeAttr(b.name)}" /></td>
-      <td><input data-key="floors" type="number" min="1" step="1" value="${b.floors}" /></td>
-      <td><input data-key="towerW" type="number" min="5" step="0.1" value="${b.tower.w}" /></td>
-      <td><input data-key="towerD" type="number" min="5" step="0.1" value="${b.tower.d}" /></td>
-      <td><input data-key="blockUnder" type="checkbox" ${b.blockUnder ? "checked" : ""} /></td>
       <td><button type="button" class="ghost tiny" data-remove="${b.id}" ${state.buildings.length <= 1 ? "disabled" : ""}>삭제</button></td>
     </tr>
   `).join("");

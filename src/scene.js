@@ -4,10 +4,11 @@ import {
   CLEAR_HEIGHT, CURB_H, CURB_W, FLOOR_H, LINE_W, WALL_T,
   coreInterior, coreInteriorOf, pickCoreDoorSide, rampFootprint, rampShape, rampsForLevel,
   siteMarginsOf, stairCoreInterior,
-} from "./layout.js?v=496";
-import { analyzeOnPlate, rampMesh, slopePlan } from "./rampModules.js?v=496";
-import { isLegacyEquivalent, state, subscribe, summary } from "./state.js?v=496";
-import { chargerRect } from "./stallMarks.js?v=496";
+} from "./layout.js?v=529";
+import { analyzeOnPlate, rampMesh, slopePlan } from "./rampModules.js?v=529";
+import { rampPathH } from "./rampCut.js?v=529";
+import { isLegacyEquivalent, state, subscribe, summary } from "./state.js?v=529";
+import { chargerRect } from "./stallMarks.js?v=529";
 
 const DRAW_CAP = 12;
 let renderer;
@@ -225,7 +226,7 @@ function rebuild(sun) {
       );
       levelRamps.forEach((ramp) => {
         try {
-          if (ramp.modules?.length && !isLegacyEquivalent(ramp, plate)) {
+          if (useChain3D(ramp, plate)) {
             addModuleRamp(ramp, rampMat, base, hazard, level);
           } else {
             addRamp(ramp, rampMat, base, hazard, level);
@@ -235,14 +236,8 @@ function rebuild(sun) {
         }
       });
       addSiteSetback(base);
-      addWalls(concrete, base);
-      // 입구·출구(부스·차단봉·문턱)는 지상에서 들어오는 맨 위층(B1)에만
-      if (level === 0) {
-        addGates(base);
-        state.openings.forEach((opening) => {
-          addThreshold(opening, opening.kind === "in" ? inMat : outMat, base);
-        });
-      }
+      addWalls(concrete, base, level, floors);
+      // (r521) 입구·출구 표시(부스·차단봉·문턱) 전부 없앰 — 사용자 요청
       addLabel(`B${level + 1}`, plate.width / 2, base + 1.2, -2.2, 6.4);
     } catch (levelErr) {
       console.warn("3D floor skip", level, levelErr);
@@ -383,10 +378,17 @@ function addSlab(plate, base, material) {
   host.add(slab);
 }
 
+/** (r518) 3D도 평면과 같은 모양으로: 모듈 사슬 램프는 «예전 직선과 같다»고 봐도 rampShape가 조각을 못 주면(바깥 상자만) 사슬로 그림 */
+function useChain3D(ramp, plate) {
+  if (!ramp?.modules?.length) return false;
+  if (!isLegacyEquivalent(ramp, plate)) return true;
+  let pcs = null; try { pcs = rampShape(ramp, plate).pieces; } catch (e) { pcs = null; }
+  return !(pcs && pcs.length);
+}
 function rampHoles(plate) {
   const holes = [];
   state.ramps.forEach((ramp) => {
-    if (ramp.modules?.length && !isLegacyEquivalent(ramp, plate)) {
+    if (useChain3D(ramp, plate)) {
       const legal = Number(plate.legalStalls) || 0;
       const site = analyzeOnPlate(ramp, plate, { legalStalls: legal, blocks: plate.blockRects || [] });
       (site.block || []).forEach((b) => {
@@ -459,7 +461,7 @@ function strip(group, geometry, material, x, y, z, sx, sz) {
 function addCore(core, material, base) {
   const t = WALL_T;
   const h = FLOOR_H - 0.05;
-  const doorSide = core.doorSide || pickCoreDoorSide(core, state.aisles, state.plate?.blockRects);
+  const doorSide = null;   // (r523) 코어 문 표시 없앰 — 네 벽 모두 막힌 상자로
   const interior = state.gridOnly !== false ? null : coreInteriorOf(core, state.aisles, state.plate?.blockRects);
   const doorW = interior?.door
     ? Math.max(interior.door.w, interior.door.d)
@@ -548,7 +550,7 @@ function addRamp(ramp, material, base, hazard, level = 0) {
     addRampQuad(ramp, footprint, material, base, H);
   }
   // 곡선·외곽 램프는 AABB 연석이 부채꼴/상자 벽을 만들므로 경로 리본 치마만 쓴다.
-  if (!curved) addRampEdges(ramp, footprint, base, hazard);
+  if (!curved) addRampEdges(ramp, footprint, base, hazard, level);
 }
 
 /** 모듈 사슬 램프: rampMesh 삼각형을 BufferGeometry로. */
@@ -559,7 +561,10 @@ function addModuleRamp(ramp, material, base, hazard, level = 0) {
   const form = ramp.form || plate?.rampForm || "";
   // 외곽·곡선 형태는 shape.path 리본이 정답. 직선 모듈 사슬로 그리면 어긋나거나 팬처럼 보인다.
   const preferShape = form === "spiral" || form === "outer180" || form === "outer9090" || form === "curve90";
-  if (preferShape || isLegacyEquivalent(ramp, plate)) {
+  // (r518) 예전 모양 경로는 rampShape가 실제 조각·중심선을 줄 때만 — 모듈 사슬은 바깥 상자만 와서 넓적한 판으로 그려졌음
+  let legacyOk = false;
+  try { const sh = rampShape(ramp, plate); legacyOk = Boolean((sh.path && sh.path.length > 1) || (sh.pieces && sh.pieces.length)); } catch (e) { legacyOk = false; }
+  if ((preferShape || isLegacyEquivalent(ramp, plate)) && legacyOk) {
     addRamp(ramp, material, base, hazard);
     return;
   }
@@ -752,7 +757,12 @@ function addSiteSetback(base) {
   if (has("e")) addLabel(`대지 이격 ${m.e}m`, W + m.e + 1.2, base + 0.55, D / 2, 10);
 }
 
-function addWalls(material, base) {
+/** (r520) 출입 램프가 평면 밖(외부)인지 — 외부면 B1 벽만 램프 자리를 뚫음 */
+function rampIsExternal() {
+  if ((state.rampPlacement || "internal") === "external") return true;
+  return (state.ramps || []).some((r) => r && (r.placement === "external" || r.legacy?.placement === "external"));
+}
+function addWalls(material, base, level = 0, floors = 1) {
   const plate = state.plate;
   const poly = (plate.polygon && plate.polygon.length >= 3)
     ? plate.polygon
@@ -784,10 +794,8 @@ function addWalls(material, base) {
     }
     return;
   }
-  const cuts = { s: [], n: [], w: [], e: [] };
-  state.openings.concat(state.ramps).forEach((item) => {
-    cuts[item.edge].push({ start: item.t - item.width / 2, end: item.t + item.width / 2 });
-  });
+  // (r521) 지하층 외벽은 4면 모두 막힘 — 단, (r526) 차가 실제로 지나가는 램프 자리만 램프 폭만큼 뚫음
+  const cuts = rampWallCuts(plate, level, floors);
   segments(plate.width, cuts.s).forEach(([a, b]) => wallBox((a + b) / 2, base, 0.12, b - a, 0.24, material, 1.15));
   segments(plate.width, cuts.n).forEach(([a, b]) => wallBox((a + b) / 2, base, plate.depth - 0.12, b - a, 0.24, material, 1.15));
   segments(plate.depth, cuts.w).forEach(([a, b]) => wallBox(0.12, base, (a + b) / 2, 0.24, b - a, material, 1.15));
@@ -840,6 +848,55 @@ function boxAt(x, y, z, w, d, material) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, 0.05, d), material);
   mesh.position.set(x, y, z);
   host.add(mesh);
+}
+
+/**
+ * (r526) 램프 경로가 외벽선을 지나는 곳 → 이 층 벽(바닥~1.15m)에 차가 부딪히면 그 자리만 뚫음.
+ *  - 이 층으로 내려오는 램프(rampsForLevel(level)): 이 층 바닥 기준 높이 = H − h
+ *  - 이 층에서 내려가는 램프(rampsForLevel(level+1)): 높이 = −h
+ *  램프 면이 벽 꼭대기보다 낮고, 차 지붕(면+2.1m)이 바닥보다 높으면 막힘으로 봄.
+ */
+function rampWallCuts(plate, level, floors) {
+  const cuts = { s: [], n: [], w: [], e: [] };
+  const W = plate.width; const D = plate.depth;
+  const mode = state.lowerRampMode || plate.lowerRampMode || "alternate";
+  const inside = (p) => p.x > 0.01 && p.x < W - 0.01 && p.y > 0.01 && p.y < D - 0.01;
+  const add = (edge, t, width) => {
+    const half = width / 2 + 0.4;
+    cuts[edge].push({ start: t - half, end: t + half });
+  };
+  const scan = (ramp, rel) => {
+    let info = null;
+    try { info = rampPathH(ramp, plate); } catch (e) { info = null; }
+    if (!info) return;
+    const { path, width } = info;
+    const Hr = Number(info.H) || FLOOR_H;
+    for (let i = 1; i < path.length; i += 1) {
+      const a = path[i - 1]; const b = path[i];
+      if (inside(a) === inside(b)) continue;
+      // 네 변 중 이 선분이 지나는 변
+      const tests = [
+        ["s", "y", 0], ["n", "y", D], ["w", "x", 0], ["e", "x", W],
+      ];
+      tests.forEach(([edge, ax, v]) => {
+        const da = a[ax] - v; const db = b[ax] - v;
+        if ((da > 0.005 && db > 0.005) || (da < -0.005 && db < -0.005)) return;
+        const k = Math.abs(db - da) < 1e-9 ? 0.5 : Math.max(0, Math.min(1, da / (da - db)));
+        const x = a.x + (b.x - a.x) * k; const y = a.y + (b.y - a.y) * k;
+        const along = ax === "y" ? x : y;
+        const len = ax === "y" ? W : D;
+        if (along < -0.5 || along > len + 0.5) return;
+        const h = a.h + (b.h - a.h) * k;
+        const z = rel(h, Hr);
+        if (z < 1.2 && z + 2.1 > 0) add(edge, along, width);
+      });
+    }
+  };
+  try {
+    rampsForLevel(state.ramps, plate, level, mode, state.lowerRampOverrides).forEach((r) => scan(r, (h, H) => H - h));
+    if (level + 1 < floors) rampsForLevel(state.ramps, plate, level + 1, mode, state.lowerRampOverrides).forEach((r) => scan(r, (h) => -h));
+  } catch (e) { /* 그대로 막힘 */ }
+  return cuts;
 }
 
 function wallBox(x, base, z, w, d, material, height) {
@@ -925,6 +982,8 @@ function addArrows(base) {
   const drives = state.drives || [];
   const material = standard("#f7f4ee", 0.35);
   drives.forEach((segment) => {
+    // (r529) 램프 위·출입구에서 램프로 이어지는 화살표는 3D에서 뺌(차로 화살표만 유지) — 사용자 요청
+    if (segment.onRamp || segment.gate) return;
     const dx = segment.x2 - segment.x1;
     const dy = segment.y2 - segment.y1;
     const length = Math.hypot(dx, dy);
@@ -971,7 +1030,7 @@ function gatePoint(opening) {
   return { x: plate.width - 1.2, z: opening.t, boothX: plate.width - 1.6, boothZ: opening.t - opening.width / 2 + 0.8 };
 }
 
-function addRampEdges(ramp, footprint, base, hazard) {
+function addRampEdges(ramp, footprint, base, hazard, level = 0) {
   const curb = standard("#d8d4cc", 0.7);
   const wall = standard("#c8c2b8", 0.75);
   const low = base + 0.12;
@@ -996,11 +1055,11 @@ function addRampEdges(ramp, footprint, base, hazard) {
       slopedPiece(x, height, footprint.y + footprint.d - 0.18, footprint.w / samples, 0.16, 0.9, wall);
     }
   }
-  if (level > 0) return;   // 램프 입구 차단봉도 맨 위층만
+  return;   // (r521) 램프 입구 차단봉도 없앰
   if (state.openings.some((opening) => opening.edge === ramp.edge && Math.abs(opening.t - ramp.t) < 1)) return;
   const outer = gatePoint({ ...ramp, width: ramp.width, t: ramp.t, edge: ramp.edge });
   const bar = new THREE.Mesh(new THREE.BoxGeometry(alongX ? footprint.w : 0.12, 0.16, alongX ? 0.12 : footprint.d), hazard);
-  bar.position.set(outer.x, base + CLEAR_HEIGHT, outer.z);
+  bar.position.set(outer.x, (rampIsExternal() ? base : base + FLOOR_H) + CLEAR_HEIGHT, outer.z);
   host.add(bar);
 }
 

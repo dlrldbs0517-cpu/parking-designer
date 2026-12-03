@@ -152,17 +152,38 @@ export function lowerFloorRamp(groundRamp, plate, mode = "alternate", lowerForm 
     const mods = groundRamp.modules || [];
     if (!groundExt && mods.length === 1 && mods[0] && mods[0].type === "straight" && !needsCurveW
       && Number.isFinite(groundRamp.x) && Number.isFinite(groundRamp.y) && Number.isFinite(groundRamp.heading)) {
+      // (r510) 층간 램프도 출입 램프와 같은 길이 — 시작점이 같으니 끝(도착선)도 위·아래층이 같은 자리(경사만 조금 완만해짐)
+      const sameLen = Math.max(length, Number(mods[0].length) || 0);
       return {
         ...groundRamp,
         legacy: undefined,
         mixed: undefined,
-        modules: [{ ...mods[0], length }],
+        modules: [{ ...mods[0], length: sameLen }],
         form,
         insideU,
         flushU,
         level: "lower",
-        length,
+        length: sameLen,
         width,
+        placement,
+        groundId: groundRamp.id,
+      };
+    }
+    // (r522) 직선+꺾임 등 여러 조각 사슬(내부)도 층간은 «같은 사슬 그대로» — 위·아래층 램프 모양·도착선이 같은 자리(예전엔 직선만 새로 만들어 도착선이 어긋나고 차로와도 안 이어졌음)
+    if (!groundExt && mods.length > 1
+      && Number.isFinite(groundRamp.x) && Number.isFinite(groundRamp.y) && Number.isFinite(groundRamp.heading)) {
+      const total = mods.reduce((a, m) => a + (Number(m.length) || 0), 0);
+      return {
+        ...groundRamp,
+        legacy: undefined,
+        mixed: undefined,
+        modules: mods.map((m) => ({ ...m })),
+        form: baseForm,
+        insideU,
+        flushU,
+        level: "lower",
+        length: total || groundRamp.length,
+        width: groundRamp.width || width,
         placement,
         groundId: groundRamp.id,
       };
@@ -203,6 +224,8 @@ export function lowerFloorRamp(groundRamp, plate, mode = "alternate", lowerForm 
     length,
     width,
     ...(override?.x != null ? { x: override.x, y: override.y } : {}),
+    // (r525) U자 층간: 시작점 클릭 후 마우스로 고른 방향(+1: 변 좌표가 커지는 쪽으로 돎, -1: 반대)
+    ...(override?.uDir === -1 || override?.uDir === 1 ? { uDir: override.uDir } : {}),
   };
 }
 
@@ -240,7 +263,9 @@ export function occupancyRamps(ramps, plate, lowerMode = "alternate") {
       const ext = r.placement === "external" || r.legacy?.placement === "external" || Boolean(r.autoForm);
       if (!ext) return null;
       const low = lowerFloorRamp(r, plate, "same", lowerForm, ov[r.id] || ov[String(r.id)] || null);
-      return low && low.placement === "internal" ? { ...low, id: (Number(r.id) || 1) + 1000 } : null;
+      // (r525) 층간 U자·180°(이격 띠, 외부)도 넣음 — 두 끝(입·출구)이 평면에 닿으니 그 앞 칸을 비우고 차로를 이어야 함
+      const outerLow = low && low.placement === "external" && ["outer9090", "outer180"].includes(low.form);
+      return low && (low.placement === "internal" || outerLow) ? { ...low, id: (Number(r.id) || 1) + 1000 } : null;
     }).filter(Boolean);
     return extra.length ? ground.concat(extra) : ground;
   }
@@ -745,7 +770,32 @@ export function externalCurve90Shape(ramp, plate, helpers) {
  * 바깥 90° → 직선 → 90°로 잇는다. (사진1)
  * local: +v=안쪽, −v=바깥. ramp.t = U 중심.
  */
+/** (r525) U자(90·직선·90 / 180°) 방향: uDir=-1이면 같은 띠를 거꾸로 달림 — 시작(내려가는 입구)이 변 좌표 큰 쪽 끝 */
+function withUDir(shape, ramp, plate) {
+  if (!shape || ramp.uDir !== -1 || !Array.isArray(shape.path) || shape.path.length < 2) return { ...shape, uDir: 1 };
+  const H = floorHeightOf(plate);
+  const tot = shape.path[shape.path.length - 1].s || 0;
+  const path = shape.path.slice().reverse().map((p) => ({ ...p, s: round3(tot - (p.s || 0)), h: round3(Math.max(0, H - p.h)) }));
+  const mouths = (shape.mouths || []).map((m) => ({ ...m, role: m.role === "in" ? "out" : m.role === "out" ? "in" : m.role }));
+  return {
+    ...shape,
+    path,
+    mouths,
+    approach: shape.lip,
+    lip: shape.approach,
+    segments: (shape.segments || []).slice().reverse(),
+    uDir: -1,
+  };
+}
+
 export function externalBend9090Shape(ramp, plate, helpers) {
+  return withUDir(externalBend9090Raw(ramp, plate, helpers), ramp, plate);
+}
+export function externalUTurn180Shape(ramp, plate, helpers) {
+  return withUDir(externalUTurn180Raw(ramp, plate, helpers), ramp, plate);
+}
+
+function externalBend9090Raw(ramp, plate, helpers) {
   const { localFrame, rectPoly } = helpers;
   const H = floorHeightOf(plate);
   const tr = rampTransitions(plate, ramp.level === "lower" ? "lower" : "ground");
@@ -897,7 +947,7 @@ export function externalBend9090Shape(ramp, plate, helpers) {
  * 참조 도면형 180° 나선(반원): 건축선에 중심을 두고 바깥으로 반원 돌기.
  * 두 평행 차로를 잇는다. (사진2)
  */
-export function externalUTurn180Shape(ramp, plate, helpers) {
+function externalUTurn180Raw(ramp, plate, helpers) {
   const { localFrame, rectPoly } = helpers;
   const H = floorHeightOf(plate);
   const W = Math.max(AISLE, ramp.width || AISLE, RAMP_CURVE_W);

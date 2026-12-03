@@ -72,6 +72,11 @@ export function tallyStallTypes(stalls = [], targets = stallRuleTargets()) {
   return { counts, targets, shortages };
 }
 
+/** (r502) 칸 폭(짧은 변)이 확장형 기준 2.6m 이상인지 */
+function isWide(stall) {
+  return Math.min(Number(stall.w) || 0, Number(stall.d) || 0) >= 2.6 - 0.01;
+}
+
 function dist2(ax, ay, bx, by) {
   const dx = ax - bx;
   const dy = ay - by;
@@ -152,7 +157,9 @@ export function assignStallTypes(stalls = [], typeRules = stallRuleTargets(), op
     // 옆이 비어 있으면(앞서 합친 칸이 남긴 1.7m 등) 이웃을 없애지 않고 그쪽으로만 넓힘
     const cols = opts.columns || [];
     const freeRect = (r) => !list.some((o, k) => k !== idx && !o._drop && Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x) > 0.02 && Math.min(r.y + r.d, o.y + o.d) - Math.max(r.y, o.y) > 0.02)
-      && !cols.some((c) => Math.min(r.x + r.w, c.x + c.w) - Math.max(r.x, c.x) > 0.02 && Math.min(r.y + r.d, c.y + c.d) - Math.max(r.y, c.y) > 0.02);
+      && !cols.some((c) => Math.min(r.x + r.w, c.x + c.w) - Math.max(r.x, c.x) > 0.02 && Math.min(r.y + r.d, c.y + c.d) - Math.max(r.y, c.y) > 0.02)
+      // (r502) 코어·막힌 구역 쪽으로도 넓히지 않음(장애인 칸이 코어를 침범하던 문제)
+      && !(opts.cores || []).concat((opts.plate && opts.plate.blockRects) || opts.blockRects || [], opts.avoid || []).some((c) => c && Math.min(r.x + r.w, c.x + c.w) - Math.max(r.x, c.x) > 0.02 && Math.min(r.y + r.d, c.y + c.d) - Math.max(r.y, c.y) > 0.02);
     const grow = DISABLED_W - narrow;
     const dirs = prefer ? [prefer, ...["r", "l", "u", "dn"].filter((d) => d !== prefer)] : ["r", "l", "u", "dn"];
     for (const dir of dirs) {
@@ -200,6 +207,96 @@ export function assignStallTypes(stalls = [], typeRules = stallRuleTargets(), op
     return true;
   };
 
+  // (r505) 장애인 칸은 «기둥 칸 단위»로: 같은 줄에 맞닿은 일반 칸 묶음(= 기둥 사이 한 칸, 보통 7.5~7.8m)을 통째로 다시 나눠
+  //   코어 쪽 끝부터 3.3m 장애인 칸을 넣고(7.5m면 2대), 남는 폭은 원래 폭 칸으로 채움. 한 칸씩 넓히다 생기던 빈 틈·끼인 칸 없앰.
+  //   코어에 가까운 기둥 칸부터, 동이 여러 개면 동마다 번갈아.
+  if (disabledLeft > 0 && anchors.length) {
+    const blocks0 = (opts.plate && opts.plate.blockRects) || opts.blockRects || [];
+    const inBlock = (st) => blocks0.some((b) => Math.min(st.x + st.w, b.x + b.w) - Math.max(st.x, b.x) > 0.05 && Math.min(st.y + st.d, b.y + b.d) - Math.max(st.y, b.y) > 0.05);
+    const horiz = (st) => st.d >= st.w;
+    const rows = new Map();
+    list.forEach((st, i) => {
+      if (st._drop || used.has(i) || st.type !== "general" || st.parallel || inBlock(st)) return;
+      if (Math.min(st.w, st.d) + 0.01 < STALL_W) return;
+      const k = horiz(st) ? `h|${st.y.toFixed(2)}|${st.d.toFixed(2)}` : `v|${st.x.toFixed(2)}|${st.w.toFixed(2)}`;
+      if (!rows.has(k)) rows.set(k, []);
+      rows.get(k).push(i);
+    });
+    const segs = [];
+    rows.forEach((idx, k) => {
+      const h = k[0] === "h";
+      const pos = (i) => (h ? list[i].x : list[i].y);
+      const len = (i) => (h ? list[i].w : list[i].d);
+      idx.sort((a, b) => pos(a) - pos(b));
+      let run = [];
+      const flush = () => {
+        if (!run.length) return;
+        const p0 = pos(run[0]); const p1 = pos(run[run.length - 1]) + len(run[run.length - 1]);
+        if (p1 - p0 + 1e-6 >= DISABLED_W) segs.push({ h, ids: run.slice(), p0, p1, w0: Math.min(...run.map(len)) });
+        run = [];
+      };
+      idx.forEach((i) => { if (run.length && Math.abs(pos(run[run.length - 1]) + len(run[run.length - 1]) - pos(i)) > 0.05) flush(); run.push(i); });
+      flush();
+    });
+    const segDist = (sg, a) => {
+      const st = list[sg.ids[0]];
+      const x0 = sg.h ? sg.p0 : st.x; const x1 = sg.h ? sg.p1 : st.x + st.w;
+      const y0 = sg.h ? st.y : sg.p0; const y1 = sg.h ? st.y + st.d : sg.p1;
+      return Math.hypot(Math.max(0, x0 - a.x, a.x - x1), Math.max(0, y0 - a.y, a.y - y1));
+    };
+    const quota = anchors.map(() => 0);
+    for (let q = 0; q < disabledLeft; q += 1) quota[q % anchors.length] += 1;
+    const usedSeg = new Set();
+    const r3 = (v) => Math.round(v * 1000) / 1000;
+    let guard = 0;
+    while (disabledLeft > 0 && guard < 200) {
+      guard += 1;
+      let progressed = false;
+      anchors.forEach((a, ai) => {
+        if (quota[ai] <= 0 || disabledLeft <= 0) return;
+        // (r506) 코어에 가까운 기둥 칸부터 그대로(짧아서 1대만 들어가는 칸도) — 코어 바로 옆 칸을 건너뛰고 확장형이 차지하던 문제
+        const cand = segs.filter((sg) => !usedSeg.has(sg) && (!opts.reach || opts.reach(list[sg.ids[0]])))
+          .map((sg) => ({ sg, d: segDist(sg, a) })).sort((p, q) => p.d - q.d);
+        if (!cand.length) return;
+        const sg = cand[0].sg;
+        usedSeg.add(sg);
+        const S = sg.p1 - sg.p0;
+        const kMax = Math.floor((S + 1e-6) / DISABLED_W);
+        const k = Math.min(quota[ai], disabledLeft, kMax);
+        if (k <= 0) return;
+        // 코어 쪽 끝에서부터
+        const first = list[sg.ids[0]];
+        const mid = sg.p0 + S / 2;
+        const aPos = sg.h ? a.x : a.y;
+        const fromStart = aPos <= mid;
+        const restLen = S - k * DISABLED_W;
+        const m = Math.floor((restLen + 1e-6) / sg.w0);
+        const pieces = [];
+        if (fromStart) {
+          for (let t = 0; t < k; t += 1) pieces.push({ at: sg.p0 + t * DISABLED_W, w: DISABLED_W, dis: true });
+          const st0 = sg.p0 + k * DISABLED_W + (restLen - m * sg.w0);
+          for (let t = 0; t < m; t += 1) pieces.push({ at: st0 + t * sg.w0, w: sg.w0, dis: false });
+        } else {
+          for (let t = 0; t < m; t += 1) pieces.push({ at: sg.p0 + t * sg.w0, w: sg.w0, dis: false });
+          const st0 = sg.p1 - k * DISABLED_W;
+          for (let t = 0; t < k; t += 1) pieces.push({ at: st0 + t * DISABLED_W, w: DISABLED_W, dis: true });
+        }
+        sg.ids.forEach((id, t) => {
+          const st = list[id];
+          const pc = pieces[t];
+          if (!pc) { st._drop = true; used.add(id); return; }
+          if (sg.h) { st.x = r3(pc.at); st.w = pc.w; st.y = first.y; st.d = first.d; } else { st.y = r3(pc.at); st.d = pc.w; st.x = first.x; st.w = first.w; }
+          if (pc.dis) { st.type = "disabled"; st.nearCore = a.index; used.add(id); }
+          else { st.type = "general"; delete st.wide; }
+        });
+        if (globalThis.__dbgDis) console.log('[dis] anchor', ai, [a.x.toFixed(1), a.y.toFixed(1)], 'seg', sg.h, sg.p0.toFixed(2), sg.p1.toFixed(2), 'n', sg.ids.length, 'k', k, 'm', m, 'from', fromStart, pieces.map((pc) => (pc.dis ? 'D' : 'g') + pc.at.toFixed(2)).join(' '));
+        quota[ai] -= k; disabledLeft -= k;
+        progressed = true;
+      });
+      if (!progressed) break;
+    }
+  }
+
   // 동별 최소 1대(목표 ≥ 동 코어 수일 때): 각 동 코어에 가장 가까운 후보부터.
   // 동 아래 막기로 차로가 잘린 뒤 reach가 엄격하면 동별 1대가 빠질 수 있어, 1차 배분은 reach를 건너뛴다.
   const blocks = (opts.plate && opts.plate.blockRects) || opts.blockRects || [];
@@ -240,6 +337,45 @@ export function assignStallTypes(stalls = [], typeRules = stallRuleTargets(), op
   //    (2026-12-01 장애인 구역은 한곳에 붙여서 — 흩어지지 않게)
   const cen = (st) => ({ x: st.x + st.w / 2, y: st.y + st.d / 2 });
   const placedDis = list.filter((st) => st.type === "disabled").map(cen);
+  // (r503) 동이 여러 개면 남은 장애인 칸을 동마다 번갈아(각 동 코어 옆에 붙여서) — 한 동 옆에 길게 늘어서지 않게
+  if (anchors.length >= 2) {
+    const groups = anchors.map((a) => list.filter((st) => st.type === "disabled" && st.nearCore === a.index).map(cen));
+    let guard = 0;
+    while (disabledLeft > 0 && guard < 400) {
+      guard += 1;
+      let progressed = false;
+      for (let ai = 0; ai < anchors.length && disabledLeft > 0; ai += 1) {
+        const a = anchors[ai]; const g = groups[ai];
+        const cand = scored.filter((item) => {
+          if (!eligible(item)) return false;
+          const st = list[item.index];
+          return !(Math.min(st.w, st.d) + 0.01 < STALL_W || st._drop || used.has(item.index) || overlapsBlock(st));
+        }).map((it) => {
+          const c = cen(list[it.index]);
+          const dg = g.length ? Math.min(...g.map((p) => Math.hypot(p.x - c.x, p.y - c.y))) : Math.hypot(a.x - c.x, a.y - c.y);
+          return { it, d: dg + 0.15 * Math.hypot(a.x - c.x, a.y - c.y) };
+        }).sort((p, q) => p.d - q.d).map((o) => o.it);
+        for (const item of cand.slice(0, 40)) {
+          const stall = list[item.index];
+          let prefer = null;
+          if (g.length) {
+            const c = cen(stall);
+            const p = g.reduce((u, v) => (Math.hypot(u.x - c.x, u.y - c.y) <= Math.hypot(v.x - c.x, v.y - c.y) ? u : v));
+            prefer = horizRow(stall) ? (p.x < c.x ? "r" : "l") : (p.y < c.y ? "u" : "dn");
+          }
+          if (!widenDisabled(item.index, prefer)) continue;
+          stall.type = "disabled";
+          stall.nearCore = a.index;
+          used.add(item.index);
+          g.push(cen(stall)); placedDis.push(cen(stall));
+          disabledLeft -= 1;
+          progressed = true;
+          break;
+        }
+      }
+      if (!progressed) break;
+    }
+  }
   while (disabledLeft > 0) {
     let cand = scored.filter((item) => {
       if (!eligible(item)) return false;
@@ -298,7 +434,10 @@ export function assignStallTypes(stalls = [], typeRules = stallRuleTargets(), op
         return Math.abs(edge - back.v) <= 0.4 && Math.min(back.hi, c.y + c.d) - Math.max(back.lo, c.y) >= 1.5;
       });
     };
-    const pool0 = scored.filter(eligible);
+    // (r502) 친환경은 2.6m(확장형 가능) 칸을 되도록 남겨 둠 — 일반 폭 칸으로 충분하면 그쪽에서
+    const all0 = scored.filter(eligible);
+    const narrow0 = all0.filter((it) => !isWide(list[it.index]));
+    const pool0 = narrow0.length >= ecoLeft ? narrow0 : all0;
     const wallPool = pool0.filter((it) => backOnWall(list[it.index]));
     const pool = wallPool.length >= ecoLeft ? wallPool : pool0;
     const ctr = (it) => { const st = list[it.index]; return { x: st.x + st.w / 2, y: st.y + st.d / 2, rowX: st.d > st.w }; };
@@ -331,19 +470,137 @@ export function assignStallTypes(stalls = [], typeRules = stallRuleTargets(), op
       }
     }
   }
-  // 3) 확장형: 남은 칸 중 코어 가까운 순
-  for (const item of scored) {
-    if (!eligible(item)) continue;
-    const stall = list[item.index];
-    if (extendedLeft > 0) {
-      stall.type = "extended";
-      // 확장형도 겹침을 만들지 않도록 이미 2.6 이상일 때만 표시용으로 유지
-      if (stall.w + 0.01 >= 2.6) stall.w = Math.max(stall.w, 2.6);
-      extendedLeft -= 1;
+  // 3) 확장형: 폭 2.6m 이상인 칸(넓힌 기둥 줄의 칸)은 전부 확장형 — 줄 단위로 확장형 구역이 됨(30%를 넘어도 됨).
+  //    2.5m 칸에 이름만 붙이지 않음 — 모자라면 아래 4)에서 3→2로 바꾸거나 «확장형 부족»으로 남김
+  //    (r507) 넓힌 기둥 줄(간격 ≈ 2.6×3+기둥) 안의 칸만 먼저 전부 확장형 — 벽 끝·코어 옆처럼 우연히 2.6m가 들어간 칸은
+  //    일반 칸으로 두고, 그래도 모자랄 때만 코어 가까운 순으로 확장형(확장형이 여기저기 흩어지지 않게 한 줄로)
+  if ((targets.extended || 0) > 0) {
+    const colW = Number((opts.plate && opts.plate.columnWidth) || 0.5);
+    const STRIP_MIN = 3 * 2.6 + colW - 0.06;
+    // 칸이 속한 기둥 줄(방향+기둥칸 번호). 같은 줄 = 위에서 아래까지 한 기둥칸
+    const stripOf = (st) => {
+      const h = st.d >= st.w;
+      const lines = h ? opts.gridX : opts.gridY;
+      if (!lines || lines.length < 2) return null;
+      const c = h ? st.x + st.w / 2 : st.y + st.d / 2;
+      for (let i = 0; i + 1 < lines.length; i += 1) if (c >= lines[i] - 1e-6 && c <= lines[i + 1] + 1e-6) return { key: (h ? "x" : "y") + i, wide: lines[i + 1] - lines[i] >= STRIP_MIN };
+      return null;
+    };
+    const strips = new Map();
+    for (const item of scored) {
+      if (!eligible(item)) continue;
+      const stall = list[item.index];
+      if (!isWide(stall) || stall.type !== "general") continue;
+      const sp = stripOf(stall); if (!sp) continue;
+      if (!strips.has(sp.key)) strips.set(sp.key, { items: [], near: Infinity, wide: sp.wide });
+      const g = strips.get(sp.key); g.items.push(item); g.near = Math.min(g.near, item.near);
+    }
+    // 2.6m 칸이 3대 이상 들어간 줄만 "줄"로 보고, 코어에 가까운 줄부터 통째로 확장형 — 목표를 채우면 멈춤
+    const order = [...strips.values()].filter((g) => g.wide && g.items.length >= 3).sort((p, q) => p.near - q.near);
+    for (const g of order) {
+      if (extendedLeft <= 0) break;
+      for (const item of g.items) { list[item.index].type = "extended"; extendedLeft -= 1; }
+    }
+    // (r508) 층당 필요한 대수보다 많이 정해졌으면 남는 만큼 일반 칸으로 — 옆에 확장형이 없는 외톨이 칸부터, 그다음 코어에서 먼 칸부터
+    if (extendedLeft < 0) {
+      const ext = scored.filter((it) => list[it.index].type === "extended");
+      const touch = (a, b) => {
+        const gx = Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w);
+        const gy = Math.max(a.y, b.y) - Math.min(a.y + a.d, b.y + b.d);
+        return gx <= 0.15 && gy <= 0.15 && (gx < -0.3 || gy < -0.3);
+      };
+      const nb = (it) => ext.filter((o) => o !== it && list[o.index].type === "extended" && touch(list[it.index], list[o.index])).length;
+      while (extendedLeft < 0) {
+        const live = ext.filter((it) => list[it.index].type === "extended");
+        if (!live.length) break;
+        live.sort((p, q) => (nb(p) - nb(q)) || (q.near - p.near));
+        list[live[0].index].type = "general"; extendedLeft += 1;
+      }
+    }
+    // 그래도 모자라면 남은 2.6m 칸을 코어 가까운 순으로(줄 넓히기 비교 중에는 안 함)
+    for (const item of scored) {
+      if (extendedLeft <= 0 || globalThis.__extStripOnly) break;
+      if (!eligible(item)) continue;
+      const stall = list[item.index];
+      if (isWide(stall) && stall.type === "general") { stall.type = "extended"; extendedLeft -= 1; }
+    }
+  }
+
+  // 4) (r502) 그래도 확장형이 모자라면: 같은 줄에 맞닿은 일반 칸 3대(2.5m×3)를 2.6m 확장형 2대로 바꿈(코어 가까운 순)
+  //    — 이름만 붙이지 않고 실제 폭을 맞춤. 바꾼 만큼 대수가 줄어든 채로 다른 안과 비교된다.
+  if (extendedLeft > 0 && opts.convertExtended !== false) {
+    const EW = 2.6;
+    const horiz = (st) => st.d >= st.w;
+    const rows = new Map();
+    list.forEach((st, i) => {
+      if (st._drop || used.has(i) || st.type !== "general" || isWide(st) || st.parallel) return;
+      const k = horiz(st) ? `h|${st.y.toFixed(2)}|${st.d.toFixed(2)}` : `v|${st.x.toFixed(2)}|${st.w.toFixed(2)}`;
+      if (!rows.has(k)) rows.set(k, []);
+      rows.get(k).push(i);
+    });
+    const nearOf = new Map(scored.map((it) => [it.index, it.near]));
+    const groups = [];
+    rows.forEach((idx, k) => {
+      const h = k[0] === "h";
+      const pos = (i) => (h ? list[i].x : list[i].y);
+      const len = (i) => (h ? list[i].w : list[i].d);
+      idx.sort((a, b) => pos(a) - pos(b));
+      for (let t = 0; t + 2 < idx.length;) {
+        const [a, b, c] = [idx[t], idx[t + 1], idx[t + 2]];
+        const touch = (p, q) => Math.abs(pos(p) + len(p) - pos(q)) < 0.05;
+        if (touch(a, b) && touch(b, c)) {
+          const span = pos(c) + len(c) - pos(a);
+          if (span + 1e-6 >= 2 * EW) { groups.push({ h, ids: [a, b, c], p0: pos(a), span, near: Math.min(nearOf.get(a) ?? 1e9, nearOf.get(b) ?? 1e9, nearOf.get(c) ?? 1e9) }); t += 3; continue; }
+        }
+        t += 1;
+      }
+    });
+    groups.sort((g1, g2) => g1.near - g2.near);
+    for (const g of groups) {
+      if (extendedLeft <= 0) break;
+      const pad = (g.span - 2 * EW) / 2;
+      const r3 = (v) => Math.round(v * 1000) / 1000;
+      [0, 1].forEach((q) => {
+        const st = list[g.ids[q]];
+        const at = r3(g.p0 + pad + q * EW);
+        if (g.h) { st.x = at; st.w = EW; } else { st.y = at; st.d = EW; }
+        st.type = "extended";
+        st.converted = true;
+        used.add(g.ids[q]);
+      });
+      list[g.ids[2]]._drop = true;
+      extendedLeft -= 2;
     }
   }
 
   for (let i = list.length - 1; i >= 0; i -= 1) if (list[i]._drop) list.splice(i, 1);
   const tally = tallyStallTypes(list, targets);
   return { stalls: list, counts: tally.counts, targets: tally.targets, shortages: tally.shortages };
+}
+
+
+/** (r515) 칸을 마지막에 걸러 낸 뒤 확장형이 필요 대수보다 많으면 남는 만큼 일반 칸으로 — 옆에 확장형이 없는 외톨이부터, 그다음 코어에서 먼 칸부터 */
+export function trimExtendedTo(list, target, cores = []) {
+  const ext = list.filter((st) => st.type === "extended");
+  let over = ext.length - Math.max(0, target || 0);
+  if (over <= 0) return list;
+  const touch = (a, b) => {
+    const gx = Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w);
+    const gy = Math.max(a.y, b.y) - Math.min(a.y + a.d, b.y + b.d);
+    return gx <= 0.15 && gy <= 0.15 && (gx < -0.3 || gy < -0.3);
+  };
+  const near = (st) => {
+    if (!cores.length) return 0;
+    const cx = st.x + st.w / 2; const cy = st.y + st.d / 2;
+    return Math.min(...cores.map((c) => Math.hypot(Math.max(c.x - cx, 0, cx - (c.x + c.w)), Math.max(c.y - cy, 0, cy - (c.y + c.d)))));
+  };
+  while (over > 0) {
+    const live = list.filter((st) => st.type === "extended");
+    if (!live.length) break;
+    const nb = (st) => live.filter((o) => o !== st && touch(st, o)).length;
+    live.sort((p, q) => (nb(p) - nb(q)) || (near(q) - near(p)));
+    live[0].type = "general";
+    over -= 1;
+  }
+  return list;
 }

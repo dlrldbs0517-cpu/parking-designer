@@ -1282,6 +1282,11 @@ input, select, button {
 .ramp-dock button { display: grid; gap: 2px; width: 104px; padding: 12px 8px; border-radius: 12px; font-size: 14px; font-weight: 600; text-align: center; background: #fff; border: 1px solid var(--line); box-shadow: var(--shadow); }
 .ramp-dock button small { font-size: 11px; font-weight: 400; opacity: .75; }
 .ramp-dock button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+/* (r517) 결과 «평면 편집»: 기둥선 버튼 — B1/B2 층 버튼 바로 위 */
+.grid-lines-btn { position: absolute; right: 18px; top: calc(50% - 72px); transform: translateY(-100%); z-index: 4; display: grid; gap: 2px; width: 104px; padding: 10px 8px; border-radius: 12px; font-size: 14px; font-weight: 600; text-align: center; background: #fff; border: 1px solid var(--line); box-shadow: var(--shadow); cursor: pointer; }
+.grid-lines-btn small { font-size: 11px; font-weight: 400; opacity: .75; }
+.grid-lines-btn.on { background: #c44030; color: #fff; border-color: #c44030; }
+.grid-lines-btn[hidden] { display: none; }
 /* 1~3단계: 기본 사각형 격자 미리보기 안 보임 */
 body[data-wizard="1"] #plan, body[data-wizard="2"] #plan, body[data-wizard="3"]:not(.plate-drawn) #plan { visibility: hidden; }
 .danger-ghost { color: #b42318; border-color: #f1c4c0; } .danger-ghost:disabled { opacity: .45; }
@@ -1373,8 +1378,12 @@ body[data-wizard="1"] #plan, body[data-wizard="2"] #plan, body[data-wizard="3"]:
 .door-row { display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap; margin: 0.35rem 0 0.1rem; font-size: 0.85rem; }
 .door-row span { margin-right: 0.2rem; color: #475569; }
 .door-row button.on { background: #0f766e; color: #fff; border-color: #0f766e; }
+.door-row[hidden] { display: none; }
 .door-row button.nofit { color: #b91c1c; }
 .merged-head{margin:22px 0 6px;padding-top:14px;border-top:1px solid var(--line, #e3e7ea);font-size:15px;}
 
 /* (2026-12-01) 램프 단계: 평면 위 마우스는 십자선으로 */
 body[data-wizard="5"] #plan { cursor: none; }
+/* (r525) 층간 U자 다시 찍기 */
+#lower-u-place { margin-top: 6px; width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: #fff; font-weight: 600; cursor: pointer; }
+#lower-u-place[hidden] { display: none; }

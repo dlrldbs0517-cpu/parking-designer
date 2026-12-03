@@ -6,7 +6,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>주차장 설계</title>
-    <link rel="stylesheet" href="styles.css?v=496" />
+    <link rel="stylesheet" href="styles.css?v=529" />
     <script type="importmap">
       {
         "imports": {
@@ -43,13 +43,13 @@
           <span id="readout"></span>
           <div class="toolbar-actions">
             <button id="play-build" type="button" class="ghost tiny">생성 과정</button>
-            <button id="show-conflicts" type="button" class="ghost tiny">충돌 칸</button>
             <button id="fit" type="button" class="ghost tiny">맞춤</button>
           </div>
         </div>
         <div id="compare-dock" hidden></div>
         <canvas id="plan"></canvas>
         <div id="plan-alert" class="plan-alert" hidden></div>
+        <button id="grid-lines" type="button" class="grid-lines-btn" hidden title="기둥 중심을 이은 선 — 선을 끌어 한 줄씩 옮길 수 있어요(배치에 닿지 않는 범위)">기둥선<small>한 줄씩 끌기</small></button>
         <div id="ramp-view-dock" class="choice ramp-dock" data-for="ramp-view" role="tablist" aria-label="램프 선택" hidden>
           <button type="button" data-value="entry" class="on">출입 램프<small>지상→B1</small></button>
           <button type="button" data-value="lower">층간 램프<small>B1→B2↓</small></button>
@@ -191,11 +191,11 @@
           </div>
           <label class="check" hidden><input type="radio" name="site-type" value="single" checked /> 단일 건물</label>
           <label class="check" hidden><input type="radio" name="site-type" value="complex" /> 단지형 (여러 동 + 지하주차장 1개)</label>
-          <p id="complex-hint" class="hint" hidden>법정 주차대수는 <strong>단지 전체 세대수</strong>로 계산합니다. 동은 위치·층수·외곽만 입력합니다. 지상공원형(지하 차로 2.7m)·<strong>내부 램프</strong>를 기본으로 켭니다. 동 3개 이상은 평면 약 98×66m 이상·동 외곽은 너무 크지 않게(기본 22×14m)를 권장합니다.</p>
+          <p id="complex-hint" class="hint" hidden>법정 주차대수는 <strong>단지 전체 세대수</strong>로 계산합니다. 여기서는 동 이름만 정하고, 4단계(기둥·코어)에서 「동 추가」로 각 동의 <strong>코어(계단·엘리베이터)</strong>를 기둥 격자 칸에 놓습니다. 배치는 단일 건물과 같은 <strong>기둥 격자 엔진</strong>으로 하며, 램프는 <strong>내부형</strong>이 기본입니다.</p>
           <div id="building-list-wrap" hidden>
             <table id="building-table" class="building-table">
               <thead>
-                <tr><th>동 이름</th><th>지상 층수</th><th>가로(m)</th><th>세로(m)</th><th>동 아래 주차 금지</th><th></th></tr>
+                <tr><th>동 이름</th><th></th></tr>
               </thead>
               <tbody id="building-rows"></tbody>
             </table>
@@ -477,7 +477,8 @@
               <option value="auto">직선</option>
               <option value="outer9090">U자형 (90°·직선·90°)</option>
             </select>
-            <p class="hint">층간 직선 램프는 주차장 안, U자형은 주차장 밖(이격 띠)에서 돌고 두 끝이 외곽선에 딱 맞닿아요.</p>
+            <button type="button" id="lower-u-place" class="ghost-btn" hidden>U자 다시 찍기 (시작점 → 방향)</button>
+            <p class="hint">층간 직선 램프는 주차장 안, U자형은 주차장 밖(이격 띠)에서 돌고 두 끝이 외곽선에 딱 맞닿아요. U자는 벽 위 시작점을 클릭하고, 마우스를 한쪽으로 움직여 도는 방향을 고른 뒤 한 번 더 클릭해요.</p>
           </div>
           <div class="field" hidden>
             <span class="field-label">층간 위치 <span class="info" tabindex="0" title="층간 램프는 출입 램프 바로 아래(같은 자리)로 이어서 내려갑니다.">ⓘ</span></span>
@@ -698,7 +699,7 @@
                 <input id="core-stair-d" type="number" min="1.5" max="12" step="0.05" />
               </label>
             </div>
-            <div class="door-row">
+            <div class="door-row" hidden>
               <span>출입문</span>
               <button type="button" class="ghost tiny" data-door="n">위</button>
               <button type="button" class="ghost tiny" data-door="s">아래</button>
@@ -767,14 +768,6 @@
                 Y (m)
                 <input id="core-y" type="number" step="0.1" />
               </label>
-            </div>
-            <div id="building-core-fields" hidden>
-              <div class="split">
-                <label>동 층수 <input id="building-floors" type="number" min="1" step="1" value="15" /></label>
-                <label>동 가로 (m) <input id="building-tower-w" type="number" min="5" step="0.1" value="30" /></label>
-                <label>동 세로 (m) <input id="building-tower-d" type="number" min="5" step="0.1" value="14" /></label>
-              </div>
-              <label class="check"><input id="building-block-under" type="checkbox" checked /> 동 아래 주차 금지</label>
             </div>
             <p class="hint">면적·가로·세로를 직접 넣으면 기둥 격자 맞춤이 꺼집니다. 칸 수를 다시 고르면 켜집니다. X·Y는 남서쪽 모서리 기준입니다.</p>
             <div class="dialog-actions"><button type="button" id="close-core-dialog">확인</button></div>
@@ -881,7 +874,7 @@
         <button type="button" id="wizard-next" class="primary">다음</button>
       </nav>
       <select id="circulation" hidden><option value="ccw" selected>반시계</option></select>
-      <p class="note"><span class="hint">버전 2026-11-27 · r496</span></p>
+      <p class="note"><span class="hint">버전 2026-11-27 · r529</span></p>
     </aside>
     </div>
 
@@ -894,7 +887,7 @@
     <button id="plan-expand-hit" type="button" hidden>expand</button>
     <button id="collapse-plan" type="button" hidden>접기</button>
 
-    <script type="module" src="src/main.js?v=496"></script>
+    <script type="module" src="src/main.js?v=529"></script>
     <div id="busy" class="busy" hidden role="status" aria-live="polite">
       <div class="busy-box"><span class="spinner"></span><span id="busy-text">평면 만드는 중…</span><button type="button" id="busy-cancel" class="ghost tiny" hidden>취소</button></div>
     </div>

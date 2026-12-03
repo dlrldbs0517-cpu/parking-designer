@@ -1,11 +1,11 @@
-import { chargerRect } from "./stallMarks.js?v=496";
+import { chargerRect } from "./stallMarks.js?v=529";
 import {
   AISLE, FLOOR_H, RAMP_SLOPE_STRAIGHT, coreInterior, coreInteriorOf, pickCoreDoorSide,
   rampFootprint, siteMarginsOf, stairCoreInterior,
-} from "./layout.js?v=496";
-import { buildChain, slopePlan } from "./rampModules.js?v=496";
-import { polygonFromPlate } from "./polygon.js?v=496";
-import { floorRampSymbols } from "./rampCut.js?v=496";
+} from "./layout.js?v=529";
+import { buildChain, slopePlan } from "./rampModules.js?v=529";
+import { polygonFromPlate } from "./polygon.js?v=529";
+import { floorRampSymbols } from "./rampCut.js?v=529";
 
 const EDGE = { n: "북", e: "동", s: "남", w: "서" };
 
@@ -178,7 +178,7 @@ export function renderSheet(paint, state, info, floorIndex) {
         paint.strokeRect(xOf(st.x), yOf(st.y + st.d), st.w * scale, st.d * scale, "#333", 1.2);
         fitText(xOf(st.x + st.w / 2), yOf(st.y + st.d / 2), "계단", st.w * scale, st.d * scale, 9, "#333");
       });
-      if (interior.door) {
+      if (false && interior.door) {   // (r523) 문 표시 없앰
         const d = interior.door;
         paint.line(
           xOf(d.x), yOf(d.y + d.d / 2),
@@ -296,7 +296,7 @@ export function renderSheet(paint, state, info, floorIndex) {
       const best = Math.min(...disabled.map((s) => Math.hypot(s.x + s.w / 2 - cx, s.y + s.d / 2 - cy)));
       dist = `${best.toFixed(1)}m`;
     }
-    return [b.name, `${b.floors}F`, `${core.w.toFixed(1)}×${core.d.toFixed(1)}`, `${near30}`, dist];
+    return [b.name, `${core.w.toFixed(1)}×${core.d.toFixed(1)}`, `${near30}`, dist];
   }).filter(Boolean);
   const boxH = 180 + (buildingRows.length ? 28 + buildingRows.length * 18 : 0);
   const boxY = height - (boxH + 70);
@@ -321,17 +321,15 @@ export function renderSheet(paint, state, info, floorIndex) {
     paint.text(boxX + 10, y, "동별 (직선거리 기준)", 12, "#555");
     y += 16;
     paint.text(boxX + 10, y, "동", 11, "#777");
-    paint.text(boxX + 55, y, "층", 11, "#777");
-    paint.text(boxX + 90, y, "코어", 11, "#777");
-    paint.text(boxX + 160, y, "30m칸", 11, "#777");
-    paint.text(boxX + 215, y, "장애인", 11, "#777");
+    paint.text(boxX + 70, y, "코어", 11, "#777");
+    paint.text(boxX + 150, y, "30m칸", 11, "#777");
+    paint.text(boxX + 210, y, "장애인", 11, "#777");
     buildingRows.forEach((row) => {
       y += 18;
       paint.text(boxX + 10, y, row[0], 11, "#111");
-      paint.text(boxX + 55, y, row[1], 11, "#111");
-      paint.text(boxX + 90, y, row[2], 11, "#111");
-      paint.text(boxX + 160, y, row[3], 11, "#111");
-      paint.text(boxX + 215, y, row[4], 11, "#111");
+      paint.text(boxX + 70, y, row[1], 11, "#111");
+      paint.text(boxX + 150, y, row[2], 11, "#111");
+      paint.text(boxX + 210, y, row[3], 11, "#111");
     });
     const stairs = (state.cores || []).filter((c) => c.kind === "stair").length;
     if (stairs) paint.text(boxX + 10, y + 18, `계단 코어 ${stairs}개`, 11, "#555");

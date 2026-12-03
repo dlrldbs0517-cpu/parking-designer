@@ -1,6 +1,8 @@
-import { calculateDemand, emptyDemand } from "./demand.js?v=496";
-import { stallRuleTargets } from "./stallTypes.js?v=496";
+import { calculateDemand, emptyDemand } from "./demand.js?v=529";
+import { stallRuleTargets } from "./stallTypes.js?v=529";
 import {
+  extendedRequired,
+  STALL_W_EXTENDED,
   basementCount,
   bestLayoutFor,
   clampCore,
@@ -29,7 +31,7 @@ import {
   coreGridLines,
   fixedGridVariants,
   towerTransferNotes,
-} from "./layout.js?v=496";
+} from "./layout.js?v=529";
 import {
   addModule as chainAddModule,
   applyPlateMeta,
@@ -44,7 +46,7 @@ import {
   analyzeOnPlate,
   buildChain,
   buildChain as buildRampChain,
-} from "./rampModules.js?v=496";
+} from "./rampModules.js?v=529";
 import {
   normalizePolygon,
   outsideBlockRects,
@@ -53,7 +55,7 @@ import {
   polygonFromPlate,
   rectPolygon,
   validatePolygon,
-} from "./polygon.js?v=496";
+} from "./polygon.js?v=529";
 
 export const state = {
   step: 1,
@@ -471,13 +473,32 @@ function ensureStateRamps() {
 export function stallKey(st) {
   return `${Math.round((st.x + st.w / 2) * 10) / 10},${Math.round((st.y + st.d / 2) * 10) / 10}`;
 }
+/** (r516) 결과 평면에서 사용자가 끈 기둥 줄 이동(순서대로)을 기둥에 다시 적용 */
+export function applyGridLineMoves(cols) {
+  const moves = state.gridLineMoves || [];
+  if (!moves.length || !Array.isArray(cols)) return cols;
+  let out = cols.map((c) => ({ ...c }));
+  moves.forEach((m) => {
+    out = out.map((c) => {
+      const cc = m.axis === "x" ? c.x + c.w / 2 : c.y + c.d / 2;
+      if (Math.abs(cc - m.from) > 0.03) return c;
+      const d = m.to - m.from;
+      return m.axis === "x" ? { ...c, x: Math.round((c.x + d) * 1000) / 1000 } : { ...c, y: Math.round((c.y + d) * 1000) / 1000 };
+    });
+  });
+  return out;
+}
+export function addGridLineMove(axis, from, to) {
+  if (Math.abs(to - from) < 0.005) return;
+  state.gridLineMoves = (state.gridLineMoves || []).concat([{ axis, from: Math.round(from * 1000) / 1000, to: Math.round(to * 1000) / 1000 }]);
+}
 function adopt(result, keepObjects) {
   state.allStalls = result.stalls || [];
   const rm = new Set(state.removedStalls || []);
   state.stalls = rm.size ? state.allStalls.filter((st) => !rm.has(stallKey(st))) : state.allStalls;
   state.aisles = result.aisles;
-  state.walkways = result.walkways || [];
-  state.columns = result.columns;
+  state.walkways = [];   // (r501) 보행 통로 표시 뺌 — 엔진은 코어↔차로 연결용 1.5m 자리를 그대로 비워 둠(칸 안 놓음)
+  state.columns = applyGridLineMoves(result.columns);
   state.drives = result.drives;
   state.route = result.route;
   state.issues = result.issues || [];
@@ -511,6 +532,7 @@ function appendTransferNotes() {
 
 export function refreshVariants(quick = false) {
   if (!state.plate) return;
+  state.gridLineMoves = [];
   ensureStateRamps();
   state.variants = generateVariants({
     plate: state.plate,
@@ -532,7 +554,8 @@ export function refreshVariants(quick = false) {
     const fixedOnes = all.filter((v) => v.spec && v.spec.fixedGrid);
     const base0 = fixedOnes.length ? fixedOnes : all;   // 고정 엔진 안이 있으면 그것만(예전 엔진 안은 기둥이 불규칙)
     const ok = base0.filter((v) => v.metrics && v.metrics.valid && !(v.metrics.deadEnds > 0));
-    const pool = (ok.length ? ok : base0).slice().sort((a, b) => (b.metrics.stalls || 0) - (a.metrics.stalls || 0) || (Number(a.metrics.voidArea) || 0) - (Number(b.metrics.voidArea) || 0));
+    const extBad = (v) => (v.metrics && v.metrics.extShort > 0 ? 1 : 0);   // (r502) 확장형 30% 못 채운 안은 뒤로
+    const pool = (ok.length ? ok : base0).slice().sort((a, b) => extBad(a) - extBad(b) || (b.metrics.stalls || 0) - (a.metrics.stalls || 0) || (Number(a.metrics.voidArea) || 0) - (Number(b.metrics.voidArea) || 0));
     const axisOf = (v) => (v.spec && v.spec.axis) || (v.metrics && v.metrics.axis) || "";
     const first = pool[0];
     const second = pool.find((v) => v !== first && axisOf(v) && axisOf(v) !== axisOf(first));
@@ -544,6 +567,7 @@ export function refreshVariants(quick = false) {
 export function applyVariant(index) {
   const variant = state.variants[index];
   if (!variant) return;
+  state.gridLineMoves = [];   // (r516) 다른 안을 고르면 기둥 줄 이동은 처음부터
   state.variantIndex = index;
   state.removedStalls = [];
   // 기둥 간격 자동으로 고른 안이면 그 격자를 상태에도 반영(이후 평면·도면·3D가 같은 격자)
@@ -728,55 +752,19 @@ export function preparePlateShell(opts = {}) {
   const notes = [];
   state.plate = plateFromState();
   if (state.siteType === "complex") {
-    // 동 외곽(blockUnder)까지 넣으면 80×58로는 타워가 겹쳐 배치가 망가진다 → 동 수·타워에 맞게 키운다.
-    const n = Math.max(1, state.buildings.length || state.cores.filter((c) => (c.kind || "building") !== "stair").length || 3);
-    const tw = Math.max(DEFAULT_TOWER_W, ...state.buildings.map((b) => Number(b.tower?.w) || DEFAULT_TOWER_W));
-    const td = Math.max(DEFAULT_TOWER_D, ...state.buildings.map((b) => Number(b.tower?.d) || DEFAULT_TOWER_D));
-    const minW = n >= 3 ? Math.max(98, Math.ceil(tw * 2 + 40)) : n >= 2 ? Math.max(70, Math.ceil(tw + 40)) : 48;
-    const minD = n >= 3 ? Math.max(66, Math.ceil(td * 2 + 28)) : n >= 2 ? Math.max(54, Math.ceil(td + 36)) : 42;
-    if (state.parkWidth < minW || state.parkDepth < minD) {
-      state.parkWidth = Math.max(state.parkWidth, minW);
-      state.parkDepth = Math.max(state.parkDepth, minD);
-      state.plate = plateFromState();
-      notes.push(`단지형 동 ${n}개·동 외곽에 맞춰 평면을 ${state.parkWidth}×${state.parkDepth}m로 키웠습니다.`);
-    }
+    // (r498) 동 외곽을 뺐으므로 평면을 자동으로 키우지 않음(크기 단계에서 정한 값 그대로)
   }
   const complexPlate = () => ({
     ...state.plate,
     expectTowerW: Math.max(DEFAULT_TOWER_W, ...state.buildings.map((b) => Number(b.tower?.w) || 0)),
     expectTowerD: Math.max(DEFAULT_TOWER_D, ...state.buildings.map((b) => Number(b.tower?.d) || 0)),
   });
-  if (replaceCores && state.siteType !== "complex") state.corePlaced = false;
-  if (!state.cores.length) {
-    if (state.siteType === "complex" && state.buildings.length) {
-      linkBuildingsToCores(defaultCores(complexPlate(), state.buildings.length));
-    } else {
-      state.cores = [defaultCore(state.plate)];
-    }
-  } else if (replaceCores && state.siteType === "complex" && state.buildings.length) {
-    // 평면 만들기 때 동 코어를 타워 footprint 간격으로 다시 고르게 둔다(계단 코어는 유지).
-    const stairs = state.cores.filter((c) => c.kind === "stair").map((c) => clampCore(c, state.plate));
-    linkBuildingsToCores(defaultCores(complexPlate(), state.buildings.length));
-    state.cores = state.cores.concat(stairs);
+  // (r499) 단지형도 단일 건물과 같게: 동 코어는 4단계(기둥·코어)에서 «동 추가»로 격자 칸에 놓는다
+  if (replaceCores) state.corePlaced = false;
+  if (!state.cores.length || (replaceCores && state.siteType === "complex")) {
+    state.cores = [{ ...defaultCore(state.plate), kind: "building" }];
   }
   state.cores = state.cores.map((core) => clampCore(core, state.plate));
-  if (state.siteType === "complex" && state.buildings.length) {
-    // 기존 코어가 타워끼리 겹치면 밀어 간격을 확보한 뒤 다시 clamp.
-    const stairs = state.cores.filter((c) => c.kind === "stair");
-    const spaced = spaceCoresForTowers(state.cores, state.buildings, state.plate);
-    state.cores = spaced.filter((c) => (c.kind || "building") !== "stair").concat(stairs);
-    // 타워 dx/dy를 현재 코어 크기에 맞게 재정렬(옛 30m 타워 잔존 방지).
-    state.buildings.forEach((b) => {
-      const core = state.cores.find((c) => c.buildingId === b.id && (c.kind || "building") !== "stair");
-      if (!core || !b.tower) return;
-      if (b.tower.w >= 28) {
-        b.tower = defaultTower(core.w, core.d, DEFAULT_TOWER_W, DEFAULT_TOWER_D);
-      } else {
-        b.tower.dx = -(b.tower.w - core.w) / 2;
-        b.tower.dy = -(b.tower.d - core.d) / 2;
-      }
-    });
-  }
   syncCore();
   if (state.siteType === "complex") {
     state.plate.blockRects = towerBlockRects(state.buildings, state.cores, state.plate);
@@ -831,7 +819,10 @@ export function generatePlate(opts = {}) {
 export function recommendLayouts() {
   if (!state.plate) preparePlateShell();
   else syncPlateMeta();
-  // 기둥 격자는 코어 단계에서 이미 골랐음 → 여기선 그 격자로 주차 배치만
+  // 기둥 격자는 코어 단계에서 이미 골랐음 → (r502) 놓은 코어로 상위 격자 후보를 한 번 더 비교한 뒤 그 격자로 주차 배치
+  try { pickGridForPlacedCores(); } catch (e) { /* 그대로 */ }
+  // (r503) 확장형은 기둥 줄 단위로: 줄을 넓혀 그 줄을 확장형 구역으로, 모자라면 한 줄 더
+  try { widenStripsForExtended(); } catch (e) { /* 그대로 */ }
   refreshVariants();
   const best = Math.max(0, state.variants.findIndex((variant) => variant.recommended));
   applyVariant(best >= 0 ? best : 0);
@@ -870,7 +861,7 @@ function slotEstimate(seq, L) {
   return spansOver(seq, L).reduce((n, sp) => n + Math.max(0, Math.floor((sp - 0.6) / 2.5)), 0);
 }
 /** 한 방향 길이 L의 후보: 일정 간격 3개 + 섞은 간격(어림 칸 수 많은 순) */
-export function axisGridCandidates(L) {
+export function axisGridCandidates(L, opts = {}) {
   // 간격은 항상 명시(빈 값이면 엔진이 배치마다 기둥 줄을 달리 잡아 코어와 어긋남)
   // (2026-11-30) 기둥·코어 고정 모드: 실무 표준 격자만 — 칸 방향 8.1(3대), 차로 방향 8.0 모듈(칸 5+차로 6+칸 5 = 16 = 8×2, 벽에서 4.0)
   if (state.gridOnly !== false) {
@@ -890,7 +881,17 @@ export function axisGridCandidates(L) {
         break;
       }
     });
-    return base.concat(sym);
+    // (r502) 확장형 대상(법정 50대 이상)이면: 기둥 칸 일부를 8.4m로(2.6m 확장형 칸 3대가 들어감) 섞은 간격 후보
+    const ext = [];
+    let needExt = false;
+    try { needExt = extendedRequired({ ...(state.plate || plateFromState()), legalStalls: currentStallRules().legalStalls }); } catch (e) { needExt = false; }
+    // 탐색 단계에는 넣지 않음(빠른 점수가 예전 엔진 기준이라 오히려 나쁜 격자를 고르게 됨) — 추천 직전 비교에서만(opts.ext)
+    if (needExt && opts.ext) {
+      const cyc = (pat) => { const seq = []; let sum = 0; for (let i = 0; sum < L - 0.2 && i < 60; i += 1) { const v = pat[i % pat.length]; seq.push(v); sum += v; } return seq; };
+      [[[8.4], "확장형 8.4 반복"], [[8.4, 8.1], "확장형 8.4·8.1 번갈아"], [[8.1, 8.4, 8.1], "확장형 8.4 (3칸에 1칸)"]]
+        .forEach(([pat, label]) => ext.push({ seq: cyc(pat), label, kind: "m", ext: true, slots: slotEstimate(cyc(pat), L) }));
+    }
+    return base.concat(sym, ext);
   }
   const uni = [{ seq: [8.1], label: "8.1 반복", kind: "u" }, { seq: [10.5], label: "10.5 반복", kind: "u" }, { seq: [8.2], label: "8.2 반복", kind: "u" }];
   const mixes = [];
@@ -955,7 +956,8 @@ function bestValid(variants) {
   let best = null;
   (variants || []).forEach((v) => {
     const m = v.metrics || {};
-    const score = (m.valid ? 100000 : 0) + (m.stalls || 0) * 100 - (Number(m.areaPerStall) || 99);
+    // (r502) 확장형 30%를 채운 격자 우선(법규) → 그다음 대수
+    const score = (m.valid ? 100000 : 0) + (m.valid && !(m.extShort > 0) ? 50000 : 0) + (m.stalls || 0) * 100 - (Number(m.areaPerStall) || 99);
     if (!best || score > best.score) best = { v, score };
   });
   return best;
@@ -1038,8 +1040,20 @@ export function verifyGridBatch(items) {
         }
         state.cores = state.cores.map((k) => clampCore(k, state.plate));
         state.coreSet = true;
-        refreshVariants(true);
-        const b = bestValid(state.variants);
+        // (r502) 확인 단계는 실제 추천과 같은 기둥·코어 고정 엔진으로 점수(빠른 모드 예전 엔진 점수와 실제 대수가 크게 달랐음)
+        let b = null;
+        if (state.gridOnly !== false) {
+          let vs = [];
+          try {
+            vs = fixedGridVariants({
+              plate: { ...state.plate, gridOnly: true }, cores: state.cores, openings: alignedOpenings(), ramps: state.ramps, rampPlacement: state.rampPlacement,
+              entranceMode: state.entranceMode, circulation: state.circulation, lockRamp: Boolean(state.rampStartSet), lockCores: true,
+            }) || [];
+          } catch (e) { vs = []; }
+          const okv = vs.filter((v) => v.metrics && v.metrics.valid && !(v.metrics.deadEnds > 0));
+          b = bestValid(okv.length ? okv : vs);
+        }
+        if (!b) { refreshVariants(true); b = bestValid(state.variants); }
         if (b && (!pick || b.score > pick.score)) pick = { score: b.score, stalls: b.v.metrics.stalls || 0, valid: Boolean(b.v.metrics.valid), cores: state.cores.map((k) => { const { interior, ...rest } = k; return rest; }) };
         if (b && b.v.metrics && b.v.metrics.valid) break;
       }
@@ -1095,7 +1109,7 @@ export function adoptGridResults(scored, fullByKey = {}) {
 }
 /** 모든 코어를 지금 격자 칸에 맞춤 */
 export function snapAllCores() {
-  if (!state.plate || state.siteType === "complex") return;
+  if (!state.plate) return;   // (r498) 단지형 동 코어도 격자 칸에 맞춤
   const keep = rampKeepOut(state.ramps, state.plate);
   const placed = [];
   state.cores = state.cores.map((c) => {
@@ -1199,6 +1213,14 @@ export function addCoreSized(w, d, spec = null, at = null) {
   let core = at ? clampCore({ x: at.x, y: at.y, w: W, d: D, kind: "building", grid: true }, state.plate) : coreSpotFor(W, D);
   if (spec) core.spec = { ...spec };
   state.corePreview = null;
+  if (state.siteType === "complex") {
+    // (r499) 단지형: 새 코어 = 아직 코어가 없는 동(없으면 동을 하나 더 만듦)
+    const taken = new Set((fresh ? [] : state.cores).map((c) => c.buildingId));
+    let b = state.buildings.find((x) => !taken.has(x.id));
+    if (!b) { b = makeBuilding(state.buildings.length); state.buildings.push(b); }
+    core.buildingId = b.id;
+    core.kind = "building";
+  }
   state.cores = fresh ? [core] : state.cores.concat([core]);
   state.coreIndex = state.cores.length - 1;
   // (2026-12-01) 기둥·코어 고정: 새 코어는 격자 칸을 꽉 채우는 크기로, 사이드·모서리 후보 중 대수 최대(막다른 차로 없는) 자리에
@@ -1301,8 +1323,192 @@ export function setGridOptions(scored) {
     });
   });
   state.gridOptions = opts;
+  // (r502) 추천 단계에서 실제 놓은 코어로 다시 비교할 격자 후보(상위 8개)
+  const seen2 = new Set();
+  state.gridCands = sorted.filter((r) => { const k = `${r.cx.label}|${r.cy.label}`; if (seen2.has(k)) return false; seen2.add(k); return true; })
+    .slice(0, 8).map((r) => ({ cx: { seq: r.cx.seq.slice(), label: r.cx.label }, cy: { seq: r.cy.seq.slice(), label: r.cy.label } }));
   state.gridResults = null;
   state.gridKey = gridKeyNow();
+}
+
+/** (r503) 격자 하나를 놓은 코어로 계산(코어는 그 격자 칸에 다시 맞춤) → { v, score, cores, plate } */
+function evalGridWithCores(plate, baseCores) {
+  const keep = rampKeepOut(state.ramps, plate);
+  const placed = [];
+  const cores = baseCores.map((k) => { const n = clampCore(snapCoreToCells(k, plate, keep, placed), plate); placed.push(n); return n; });
+  const inp = {
+    plate: { ...plate, gridOnly: true }, cores, openings: alignedOpenings(), ramps: state.ramps, rampPlacement: state.rampPlacement,
+    entranceMode: state.entranceMode, circulation: state.circulation, lockRamp: Boolean(state.rampStartSet), lockCores: true,
+  };
+  let vs = [];
+  try { vs = state.siteType === "complex" ? (generateVariants(inp) || []) : (fixedGridVariants(inp) || []); } catch (e) { vs = []; }
+  const okv = vs.filter((v) => v.metrics && v.metrics.valid && !(v.metrics.deadEnds > 0));
+  const b = bestValid(okv.length ? okv : vs);
+  return b ? { ...b, ok: okv.length > 0, cores, plate } : null;
+}
+
+/**
+ * (r503) 확장형을 «기둥 줄 단위»로: 주차 줄 방향의 기둥 칸(8.0·8.1m)을 2.6m×3대가 들어가는 폭(8.3m 정도)으로 넓히면
+ * 그 줄의 칸은 전부 2.6m 확장형이 된다. 확장형이 모자라는 동안 가장 좋은 줄을 하나씩 더 넓힌다(3→2 바꾸기 없이 비교).
+ * 끝까지 모자라면 남은 만큼만 3→2 바꾸기. 넓히기 전(3→2 바꾸기만)보다 나쁘면 넓히지 않는다.
+ */
+function widenStripsForExtended() {
+  if (state.gridOnly === false || !state.plate || !state.corePlaced) return;
+  let need = false;
+  try { need = extendedRequired({ ...state.plate, legalStalls: currentStallRules().legalStalls }); } catch (e) { need = false; }
+  if (globalThis.__dbgStrip) console.log('[strip] need', need, 'corePlaced', state.corePlaced);
+  if (!need) return;
+  const base = state.plate;
+  const W = Number(base.width) || 0; const D = Number(base.depth) || 0;
+  const explicit = (sp, len) => {
+    const list = (sp || []).map(Number).filter((v) => v > 0);
+    const out = []; let c = 0;
+    if (!list.length) return out;
+    for (let i = 0; i < 80; i += 1) { const v = list[Math.min(i, list.length - 1)]; if (c + v >= len - 0.2) break; out.push(v); c += v; }
+    return out;
+  };
+  const sx0 = explicit(base.spansX, W); const sy0 = explicit(base.spansY, D);
+  if (!sx0.length || !sy0.length) return;
+  const colW = Number(base.columnWidth) || 0.5; const clr = Number(base.minClear) || 0;
+  const T = Math.round((3 * STALL_W_EXTENDED + colW + 2 * clr) * 100) / 100;   // 2.6m 칸 3대가 들어가는 기둥 간격
+  const baseCores = state.cores.map((c) => ({ ...c }));
+  // fast: 줄 후보 비교 중엔 엔진 후보 수를 줄여(__fxN) 빠르게 — 마지막 확정 계산만 전체로
+  const run = (sx, sy, conv, fast = false) => {
+    const prev = globalThis.__noExtConvert; const prevN = globalThis.__fxN; const prevS = globalThis.__extStripOnly;
+    globalThis.__noExtConvert = !conv;
+    globalThis.__extStripOnly = !!fast;   // (r507) 줄 비교 중엔 «넓힌 줄 안의 칸»만 확장형으로 셈 — 흩어진 2.6m 칸으로 채운 걸로 치지 않게
+    if (fast && state.siteType === "complex") globalThis.__fxN = 6;   // 단일 건물은 계산이 가벼워 전체 후보로(빠른 모드가 줄을 잘못 고른 적 있음)
+    try { return evalGridWithCores({ ...base, spansX: sx.slice(), spansY: sy.slice() }, baseCores); } finally { globalThis.__noExtConvert = prev; globalThis.__fxN = prevN; globalThis.__extStripOnly = prevS; }
+  };
+  const short = (r) => (r && r.v.metrics.extShort) || 0;
+  // (r506) 줄 비교: 모자란 확장형 1대 = 대수 0.5대 손해로 침(나머지는 3→2 바꾸기로 채우므로)
+  const eff = (r) => (r.v.metrics.stalls || 0) - 0.5 * short(r);
+  const better = (a, b) => {
+    if (!a) return false; if (!b) return true;
+    if (a.ok !== b.ok) return a.ok;
+    return eff(a) > eff(b);
+  };
+  const MAX_LOSS = 2;   // 줄 단위로 하려고 감수하는 대수 손해(대)
+  // (r504) «넓혀서 나빠지면 안 넓힘» 비교는 뺌 — 확장형은 항상 줄 단위로(시험한 사례 전부 대수 차이 0, 계산만 한 번 더 들었음)
+  const dbg = globalThis.__dbgStrip ? (...a) => console.log('[strip]', ...a) : () => {};
+  dbg('T', T, 'sx0', sx0.join(','), 'sy0', sy0.join(','));
+  let sx = sx0.slice(); let sy = sy0.slice();
+  let cur = run(sx, sy, false, true);
+  const widened = [];
+  dbg('cur', cur && [cur.v.metrics.stalls, cur.ok, short(cur), cur.v.spec && cur.v.spec.axis]);
+  // 단지형은 엔진 계산 한 번이 무거워(큰 평면 10초+) 줄마다 계산하지 않고, 지금 배치에서 줄 안의 2.5m 칸 수로 골라 한 번에 넓힘
+  if (state.siteType === "complex" && cur && short(cur) > 0) {
+    const axis = (cur.v.spec && cur.v.spec.axis) === "y" ? "y" : "x";
+    const sp = (axis === "x" ? sx : sy).slice();
+    const starts = []; { let c = 0; sp.forEach((v) => { starts.push(c); c += v; }); }
+    const cnt = sp.map((v, i) => (cur.v.stalls || []).filter((st) => {
+      if (st.type !== "general" || Math.min(st.w, st.d) > 2.55) return false;
+      const m = axis === "x" ? st.x + st.w / 2 : st.y + st.d / 2;
+      return m > starts[i] && m < starts[i] + v;
+    }).length);
+    let needN = short(cur);
+    const coreC = state.cores.map((c) => (axis === "x" ? c.x + c.w / 2 : c.y + c.d / 2));
+    const distCore = (i) => Math.min(...coreC.map((cc) => Math.abs(starts[i] + sp[i] / 2 - cc)));
+    // (r507) 코어에 가까운 줄부터(칸이 적은 줄은 뒤로)
+    sp.map((v, i) => ({ i, n: cnt[i], ok: !(v >= T - 0.01 || v < T - 0.6) })).filter((o) => o.ok && o.n >= 3).sort((p, q) => distCore(p.i) - distCore(q.i))
+      .forEach((o) => { if (needN <= 0) return; sp[o.i] = T; widened.push(`${axis}${o.i}`); needN -= Math.floor(o.n * 0.9); });
+    if (axis === "x") sx = sp; else sy = sp;
+    cur = null;   // 아래 확정 계산으로
+  }
+  for (let step = 0; step < 6 && cur && short(cur) > 0; step += 1) {
+    const axis = (cur.v.spec && cur.v.spec.axis) === "y" ? "y" : "x";   // 칸이 나란히 서는 방향의 기둥 칸만
+    const sp = axis === "x" ? sx : sy;
+    let best = null;
+    // 계산을 줄이려고: 지금 배치에서 그 기둥 칸 안에 든 2.5m 일반 칸 수가 많은 줄부터 몇 개만(단일 5개·단지 3개)
+    const starts = []; { let c = 0; sp.forEach((v) => { starts.push(c); c += v; }); }
+    const inStrip = (i) => (cur.v.stalls || []).filter((st) => {
+      if (st.type !== "general" || Math.min(st.w, st.d) > 2.55) return false;
+      const m = axis === "x" ? st.x + st.w / 2 : st.y + st.d / 2;
+      return m > starts[i] && m < starts[i] + sp[i];
+    }).length;
+    const pickIdx = sp.map((v, i) => i).filter((i) => !(sp[i] >= T - 0.01 || sp[i] < T - 0.6))
+      .map((i) => ({ i, n: inStrip(i) })).filter((o) => o.n > 0).sort((p, q) => q.n - p.n)
+      .slice(0, state.siteType === "complex" ? 3 : 5).map((o) => o.i);
+    // (r507) 코어에 가까운 줄 우선 — 결과(대수−0.5×부족)가 최선과 1대 이내면 코어에 더 가까운 줄을 고름
+    const coreC = state.cores.map((c) => (axis === "x" ? c.x + c.w / 2 : c.y + c.d / 2));
+    const distCore = (i) => Math.min(...coreC.map((cc) => Math.abs(starts[i] + sp[i] / 2 - cc)));
+    const tried = [];
+    sp.forEach((v, i) => {
+      if (!pickIdx.includes(i) && !(distCore(i) < 9)) return;   // 코어 바로 옆 줄은 칸 수와 상관없이 후보
+      if (v >= T - 0.01 || v < T - 0.6) return;   // 이미 넓거나, 넓혀도 3대가 안 되는 칸
+      const nsp = sp.slice(); nsp[i] = T;
+      const r = axis === "x" ? run(nsp, sy, false, true) : run(sx, nsp, false, true);
+      dbg(' try', axis, i, r && [r.v.metrics.stalls, r.ok, short(r)]);
+      if (r) tried.push({ ...r, axis, i, nsp });
+    });
+    tried.forEach((r) => { if (better(r, best)) best = r; });
+    if (best) {
+      const near = tried.filter((r) => r.ok === best.ok && eff(r) >= eff(best) - 1 && short(r) < short(cur))
+        .sort((p, q) => distCore(p.i) - distCore(q.i))[0];
+      if (near) best = near;
+    }
+    // 확장형이 더 채워지고, 대수 손해가 2대 이하일 때만 넓힘(크게 줄면 그만 — 나머지는 3→2 바꾸기)
+    if (!best || !(short(best) < short(cur)) || (best.v.metrics.stalls || 0) < (cur.v.metrics.stalls || 0) - MAX_LOSS) break;
+    if (best.axis === "x") sx = best.nsp; else sy = best.nsp;
+    widened.push(`${best.axis}${best.i}`);
+    cur = best;
+  }
+  if (!widened.length) return;
+  const fin = run(sx, sy, !cur || short(cur) > 0);   // 확정 계산(전체 후보). 끝까지 모자라면 남은 만큼 3→2
+  if (!fin || !fin.ok) return;   // 넓힌 결과가 검사를 못 통과할 때만 안 넓힘(대수가 조금 줄어도 줄 단위 우선)
+  state.plate = { ...base, spansX: sx.slice(), spansY: sy.slice() };
+  state.cores = fin.cores;
+  state.spansX = sx.join(", ");
+  state.spansY = sy.join(", ");
+  state.extStrips = widened;
+  syncCore();
+}
+
+/**
+ * (r502) 추천 직전: 놓은 코어 그대로(각 격자 칸에 다시 맞춤) 격자 후보들을 기둥·코어 고정 엔진으로 비교해 가장 좋은 격자를 고름.
+ * 격자는 코어를 놓기 전에 골라서, 코어 자리와 안 맞는 격자가 남는 경우가 있었음(60×45 등).
+ */
+function pickGridForPlacedCores() {
+  if (state.gridOnly === false || state.columnAuto === false || !state.corePlaced || !state.plate) return;
+  if (state.siteType === "complex") return;   // 단지형은 계산이 무거워(큰 평면 10초+/회) 생략 — 동 추가 때 격자를 이미 다시 비교함
+  const cands = (state.gridCands || []).concat(state.gridCandsAll || []);
+  const cur = { cx: { seq: (state.plate.spansX || []).slice(), label: "현재" }, cy: { seq: (state.plate.spansY || []).slice(), label: "현재" } };
+  if (cur.cx.seq.length && cur.cy.seq.length) cands.unshift(cur);
+  // 단지형은 한 번 계산이 무거워 후보를 줄임
+  cands.splice(state.siteType === "complex" ? 3 : 9);
+  if (cands.length < 2) return;
+  const base = state.plate;
+  const baseCores = state.cores.map((c) => ({ ...c }));
+  const evalOn = (plate, cores) => {
+    const inp = {
+      plate: { ...plate, gridOnly: true }, cores, openings: alignedOpenings(), ramps: state.ramps, rampPlacement: state.rampPlacement,
+      entranceMode: state.entranceMode, circulation: state.circulation, lockRamp: Boolean(state.rampStartSet), lockCores: true,
+    };
+    let vs = [];
+    try { vs = state.siteType === "complex" ? (generateVariants(inp) || []) : (fixedGridVariants(inp) || []); } catch (e) { vs = []; }
+    const okv = vs.filter((v) => v.metrics && v.metrics.valid && !(v.metrics.deadEnds > 0));
+    return bestValid(okv.length ? okv : vs);
+  };
+  let best = null;
+  const seenK = new Set();
+  cands.forEach((c) => {
+    const key = `${c.cx.seq.join(",")}|${c.cy.seq.join(",")}`;
+    if (seenK.has(key)) return;
+    seenK.add(key);
+    const plate = { ...base, spansX: c.cx.seq.slice(), spansY: c.cy.seq.slice() };
+    if (state.siteType === "complex") { const prevN = globalThis.__fxN; globalThis.__fxN = 6; try { const r = evalGridWithCores(plate, baseCores); if (r && (!best || r.score > best.b.score + 1e-6)) best = { b: r, plate, cores: r.cores, c }; } finally { globalThis.__fxN = prevN; } return; }
+    const keep = rampKeepOut(state.ramps, plate);
+    const placed = [];
+    const cores = baseCores.map((k) => { const n = clampCore(snapCoreToCells(k, plate, keep, placed), plate); placed.push(n); return n; });
+    const b = evalOn(plate, cores);
+    if (b && (!best || b.score > best.score + 1e-6)) best = { b, plate, cores, c };
+  });
+  if (!best || best.c === cur) return;
+  state.plate = best.plate;
+  state.cores = best.cores;
+  state.spansX = best.c.cx.seq.join(", ");
+  state.spansY = best.c.cy.seq.join(", ");
+  syncCore();
 }
 
 /** 작업자 없이 한 번에(대체 경로) */
@@ -1445,9 +1651,15 @@ export function updateCore(partial) {
   let next = clampCore({ ...current, ...partial }, state.plate);
   if (![next.x, next.y, next.w, next.d].every(Number.isFinite)) return;
   // 코어는 기둥 격자 칸에 맞춰 놓는다(안쪽 배치만 바꿀 때는 그대로)
-  if (state.coreSnap !== false && !(partial && partial.interiorEdit) && state.siteType !== "complex") {
+  if (state.coreSnap !== false && !(partial && partial.interiorEdit)) {   // (r524) 단지형도 격자에 맞춤
     const others = state.cores.filter((c, i) => i !== state.coreIndex);
-    next = clampCore(snapCoreToCells(next, state.plate, rampKeepOut(state.ramps, state.plate), others), state.plate);
+    if (state.siteType === "complex" && !next.manualSize) {
+      // 단지형: 동 코어 크기는 그대로, 변만 가장 가까운 기둥 줄에(칸 채우기로 크기가 바뀌지 않게)
+      const sn = snapCoreToCells({ ...next, manualSize: true }, state.plate, rampKeepOut(state.ramps, state.plate), others);
+      next = clampCore({ ...next, x: sn.x, y: sn.y, grid: true }, state.plate);
+    } else {
+      next = clampCore(snapCoreToCells(next, state.plate, rampKeepOut(state.ramps, state.plate), others), state.plate);
+    }
   }
   state.cores[state.coreIndex] = next;
   state.coreSet = true;
@@ -1467,7 +1679,9 @@ export function selectCore(index) {
 
 export function addCore() {
   if (state.siteType === "complex") {
-    addBuilding();
+    // (r499) 평면이 있으면 4단계와 같게 격자 칸에 동 코어를 놓고, 없으면 동 목록에만 추가
+    if (state.plate) addCoreSized(state.core?.w || 8.1, state.core?.d || 8);
+    else addBuilding();
     return;
   }
   if (!state.plate) return;
@@ -1487,16 +1701,15 @@ export function addCore() {
 const DEFAULT_TOWER_W = 22;
 const DEFAULT_TOWER_D = 14;
 
-function makeBuilding(index, core) {
+function makeBuilding(index) {
   const name = `${101 + index}동`;
-  const tower = defaultTower(core.w, core.d, DEFAULT_TOWER_W, DEFAULT_TOWER_D);
+  // (r498) 동 외곽(점선 사각형)·«동 아래 주차 금지» 뺌 — 동은 코어(계단·엘리베이터)만으로 표현
   return {
     id: state.nextId++,
     name,
     floors: 15,
     floorHeight: 2.9,
-    tower,
-    blockUnder: true,
+    blockUnder: false,
   };
 }
 
@@ -1510,7 +1723,6 @@ function linkBuildingsToCores(cores) {
     if (!b) return;
     core.buildingId = b.id;
     core.kind = "building";
-    b.tower = b.tower || defaultTower(core.w, core.d);
   });
   state.cores = list;
   state.coreIndex = 0;
@@ -1523,21 +1735,11 @@ export function setSiteType(type) {
   state.siteType = type;
   if (type === "complex") {
     if (!state.buildings.length) {
-      // 평면이 아직 없으면 임시 크기로 코어를 잡고, generatePlate 때 다시 맞춤.
-      const probe = {
-        ...(state.plate || plateFromState()),
-        expectTowerW: DEFAULT_TOWER_W,
-        expectTowerD: DEFAULT_TOWER_D,
-      };
-      const cores = defaultCores(probe, 1);   // (2026-12-01) 단지형 기본 동 1개(필요하면 «동 추가»)
-      state.buildings = [];
-      cores.forEach((core, i) => {
-        const b = makeBuilding(i, core);
-        core.buildingId = b.id;
-        core.kind = "building";
-        state.buildings.push(b);
-      });
-      state.cores = cores.map((c) => (state.plate ? clampCore(c, state.plate) : c));
+      // (r499) 동 목록(이름·층수)만 만든다. 동 코어는 4단계(기둥·코어)에서 «동 추가»로 격자 칸에 놓음
+      state.buildings = [makeBuilding(0)];
+      state.corePlaced = false;
+      state.coreSet = false;
+      if (state.plate) state.cores = [{ ...defaultCore(state.plate), kind: "building" }];
       syncCore();
     }
     state.demand.active = { ...(state.demand.active || {}), apartment: true };
@@ -1601,24 +1803,17 @@ function ensureComplexRampFits() {
   return `외부 램프(${clear.need}m)가 대지 여유 ${clear.have}m를 넘어 내부 램프로 바꿨습니다.`;
 }
 
+/** (r499) 단지형: 코어를 아직 안 놓은 동 */
+export function unplacedBuildings() {
+  if (state.siteType !== "complex") return [];
+  const taken = new Set(state.corePlaced ? state.cores.map((c) => c.buildingId) : []);
+  return state.buildings.filter((b) => !taken.has(b.id));
+}
+
 export function addBuilding() {
   if (state.siteType !== "complex") return;
-  const probe = state.plate || plateFromState();
-  const buildingCores = state.cores.filter((c) => (c.kind || "building") !== "stair");
-  const stairs = state.cores.filter((c) => c.kind === "stair");
-  const next = defaultCores(probe, buildingCores.length + 1);
-  const core = next[next.length - 1];
-  const building = makeBuilding(state.buildings.length, core);
-  core.buildingId = building.id;
-  core.kind = "building";
-  state.buildings.push(building);
-  state.cores = buildingCores.concat(
-    [state.plate ? clampCore(core, state.plate) : core],
-    stairs,
-  );
-  state.coreIndex = buildingCores.length;
-  syncCore();
-  if (state.plate) rebuildLayout();
+  // (r499) 동 목록에만 추가 — 코어는 4단계에서 놓음
+  state.buildings.push(makeBuilding(state.buildings.length));
   emit();
 }
 
@@ -1626,7 +1821,10 @@ export function removeBuilding(id) {
   if (state.siteType !== "complex") return;
   if (state.buildings.length <= 1) return;
   state.buildings = state.buildings.filter((b) => b.id !== id);
-  state.cores = state.cores.filter((c) => c.buildingId !== id);
+  if (state.corePlaced) {
+    state.cores = state.cores.filter((c) => c.buildingId !== id);
+    if (!state.cores.length) { state.corePlaced = false; state.coreSet = false; if (state.plate) state.cores = [{ ...defaultCore(state.plate), kind: "building" }]; }
+  }
   state.coreIndex = Math.min(state.coreIndex, Math.max(0, state.cores.length - 1));
   syncCore();
   if (state.plate) rebuildLayout();
@@ -1856,7 +2054,7 @@ export function pinLowerRampOverrides() {
 }
 
 /** 층간 램프(B2↓) 위치 덮어쓰기 — 출입과 독립 조정. */
-export function moveLowerRamp(groundId, edge, t, { live = false } = {}) {
+export function moveLowerRamp(groundId, edge, t, { live = false, uDir = null } = {}) {
   if (!state.plate) return;
   const along = edge === "n" || edge === "s" ? state.plate.width : state.plate.depth;
   const nextT = Math.max(3, Math.min(along - 3, Number(t) || along / 2));
@@ -1866,6 +2064,7 @@ export function moveLowerRamp(groundId, edge, t, { live = false } = {}) {
       ...(state.lowerRampOverrides?.[groundId] || {}),
       edge,
       t: round1(nextT),
+      ...(uDir === 1 || uDir === -1 ? { uDir } : {}),
     },
   };
   state.selection = { type: "lowerRamp", id: groundId };
@@ -2215,8 +2414,10 @@ export function toggleStallAt(pt) {
  * 실제 고정 엔진으로 대수를 세어 가장 많은(막다른 차로 없는) 자리를 고른다.
  * 램프 구역과 겹치는 후보는 뺀다. 코어 크기는 그대로(칸과 0.5m 안쪽 차이면 칸 크기에 맞춤).
  */
+/** (r499) 단지형 동 코어끼리 최소 띄움 거리(m) — 기둥 2칸 정도 */
+const DONG_GAP = 16;
 export function autoCoreCells(onlyIndex = null) {
-  if (!state.plate || state.siteType === "complex" || !(state.cores || []).length) return false;
+  if (!state.plate || !(state.cores || []).length) return false;
   const plate = { ...state.plate, gridOnly: true };
   const { gx, gy } = coreGridLines(plate);
   if (gx.length < 3 || gy.length < 3) return false;
@@ -2262,12 +2463,26 @@ export function autoCoreCells(onlyIndex = null) {
       sx.forEach(({ p: x, s: w }) => sy.forEach(({ p: y, s: d }) => {
         const c = { ...core, x, y, w, d };
         if (keep.some((r) => ov(c, r)) || placed.some((r) => ov(c, r))) return;
+        // (r499) 단지형: 다른 동 코어와는 DONG_GAP(m) 이상 띄움(동끼리 붙지 않게)
+        if (state.siteType === "complex" && placed.some((r) => r && ov(c, { x: r.x - DONG_GAP, y: r.y - DONG_GAP, w: r.w + 2 * DONG_GAP, d: r.d + 2 * DONG_GAP }))) return;
         const side = x <= x0 + 0.05 || x + w >= x1 - 0.05 || y <= y0 + 0.05 || y + d >= y1 - 0.05;
         if (side) cands.push(c);
         const dist = Math.hypot(x + w / 2 - cx, y + d / 2 - cy);
         if (!center || dist < center.dist) center = { c, dist };
       }));
       if (bigEnough && center) cands.push(center.c);
+      // (r502) 격자 탐색 때 엔진이 고른 코어 자리(가장 가까운 격자 칸)도 후보 — 사이드·가운데만 보면 그 격자 점수만큼 안 나옴
+      {
+        const hint = state.gridOptions && state.gridOptions[state.gridChosen] && state.gridOptions[state.gridChosen].cores && state.gridOptions[state.gridChosen].cores[k];
+        if (hint && sx.length && sy.length) {
+          const hx = hint.x + hint.w / 2; const hy = hint.y + hint.d / 2;
+          const bxs = sx.slice().sort((a, b) => Math.abs(a.p + a.s / 2 - hx) - Math.abs(b.p + b.s / 2 - hx))[0];
+          const bys = sy.slice().sort((a, b) => Math.abs(a.p + a.s / 2 - hy) - Math.abs(b.p + b.s / 2 - hy))[0];
+          const c = { ...core, x: bxs.p, y: bys.p, w: bxs.s, d: bys.s };
+          const tooNear = state.siteType === "complex" && placed.some((r) => r && ov(c, { x: r.x - DONG_GAP, y: r.y - DONG_GAP, w: r.w + 2 * DONG_GAP, d: r.d + 2 * DONG_GAP }));
+          if (!tooNear && !keep.some((r) => ov(c, r)) && !placed.some((r) => r && ov(c, r)) && !cands.some((q) => q.x === c.x && q.y === c.y)) cands.unshift(c);
+        }
+      }
       let best = null;
       cands.forEach((c) => {
         if (Date.now() - t0 > 8000 && best) return;   // 시간 상한
