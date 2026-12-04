@@ -6,7 +6,7 @@ import {
   uses,
   zoneFactors,
   zoneUseStatus,
-} from "./parkingRules.js?v=529";
+} from "./parkingRules.js?v=550";
 
 export function emptyDemand() {
   return {

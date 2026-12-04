@@ -1,23 +1,23 @@
-import { CLEAR_HEIGHT, SLAB_T, clearHeightOf, requiredClearHeight, minStraightRampLength, rampPositionCheck, rampShape, rampTransitions, recommendCoreCells, stallsPerBay, edgeGap, coreGridLines, rampKeepOut, coreSpecOf, coreSpecFit, pickCoreDoorSide } from "./layout.js?v=529";
-import { housingAreaDivisor, uses, zoneFactors, zoneUseStatus } from "./parkingRules.js?v=529";
-import { drawThumb, invalidatePlanFit, mountPlan, startUPlace } from "./plan.js?v=529";
-import { stallRuleTargets } from "./stallTypes.js?v=529";
+import { CLEAR_HEIGHT, SLAB_T, clearHeightOf, requiredClearHeight, minStraightRampLength, rampPositionCheck, rampShape, rampTransitions, recommendCoreCells, stallsPerBay, edgeGap, coreGridLines, rampKeepOut, coreSpecOf, coreSpecFit, pickCoreDoorSide } from "./layout.js?v=550";
+import { housingAreaDivisor, uses, zoneFactors, zoneUseStatus } from "./parkingRules.js?v=550";
+import { drawThumb, invalidatePlanFit, mountPlan, startUPlace, toggleStallAdd, deleteSelectedStalls } from "./plan.js?v=550";
+import { stallRuleTargets } from "./stallTypes.js?v=550";
 import {
   plateDimsFromPolygon, presetChamferRect, presetL, presetTrapezoid, presetU,
   rectPolygon, validatePolygon, normalizePolygon, offsetPolygon, polygonArea, edgeLengths,
-} from "./polygon.js?v=529";
-import { eumLandUrl, localizer, lookupZoning, lookupZoningAt, outerRings, parcelAt, regionFromAddress, roadAccess } from "./zoning.js?v=529";
-import { openSketch, closeSketch, sketchOpen } from "./sketch.js?v=529";
-import { addBuilding, unplacedBuildings, addCore, addStairCore, applyVariant, autoPlaceCore, buildingOfCore, clearParkPolygon, coreLabel, currentStallRules, demandResult, editRampModules, emit, generatePlate, loadReference, optimizeLayout, parseSpans, placeOverlapExample, placeSplitExample, pinLowerRampOverrides, preparePlateShell, readyFor3d, issueGroups, rampFallback, rampModuleInfo, recommendLayouts, removeBuilding, removeSelection, rotateSelectedRamp, totalStallShortages, gridCombos, adoptGridResults, axisGridCandidates, applyGridChoice, setGridOptions, gridKeyNow, snapAllCores, centeredGrid, setCoreSize, placeCoreNow, addCoreSized, setCoreSpec, deleteCoreAt, setCoreDoor, previewCoreSized, selectCore, selectItem, selectedOpening, selectedRamp, setParkPolygon, setReveal, setSiteType, setStep, setTool, state, subscribe, summary, syncPlateMeta, updateBuilding, updateCore, updateCoreArea, updateEntranceWidth, updateRampSize, updateSiteMargins, plateFromState, rebuildLayout, refitRampForms } from "./state.js?v=529";
+} from "./polygon.js?v=550";
+import { eumLandUrl, localizer, lookupZoning, lookupZoningAt, outerRings, parcelAt, regionFromAddress, roadAccess } from "./zoning.js?v=550";
+import { openSketch, closeSketch, sketchOpen } from "./sketch.js?v=550";
+import { addBuilding, unplacedBuildings, addCore, addStairCore, applyVariant, autoPlaceCore, buildingOfCore, clearParkPolygon, coreLabel, currentStallRules, demandResult, editRampModules, emit, generatePlate, loadReference, optimizeLayout, parseSpans, placeOverlapExample, placeSplitExample, pinLowerRampOverrides, preparePlateShell, readyFor3d, issueGroups, rampFallback, rampModuleInfo, recommendLayouts, removeBuilding, removeSelection, rotateSelectedRamp, totalStallShortages, gridCombos, adoptGridResults, axisGridCandidates, applyGridChoice, setGridOptions, gridKeyNow, snapAllCores, centeredGrid, setCoreSize, placeCoreNow, addCoreSized, setCoreSpec, deleteCoreAt, setCoreDoor, previewCoreSized, selectCore, selectItem, selectedOpening, selectedRamp, setParkPolygon, setReveal, setSiteType, setStep, setTool, state, subscribe, summary, syncPlateMeta, updateBuilding, updateCore, updateCoreArea, updateEntranceWidth, updateRampSize, updateSiteMargins, plateFromState, rebuildLayout, refitRampForms } from "./state.js?v=550";
 let lastFitSlide = 0;   // 평면 카메라 맞춤을 마지막으로 한 단계
 
 // 시트·DXF·주변지도는 클릭 시에만 불러 초기 로딩을 줄인다.
 let sheetMod = null;
 let dxfMod = null;
 let contextMod = null;
-const loadSheet = () => (sheetMod ||= import("./sheet.js?v=529"));
-const loadDxf = () => (dxfMod ||= import("./dxfExport.js?v=529"));
-const loadContext = () => (contextMod ||= import("./context.js?v=529"));
+const loadSheet = () => (sheetMod ||= import("./sheet.js?v=550"));
+const loadDxf = () => (dxfMod ||= import("./dxfExport.js?v=550"));
+const loadContext = () => (contextMod ||= import("./context.js?v=550"));
 async function closeContext() {
   const m = await loadContext();
   return m.closeContext();
@@ -412,7 +412,7 @@ async function rescoreGridsForCores() {
   const idx = opts.map((_, i) => i);
   const n = Math.max(1, Math.min(idx.length, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=529", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=550", import.meta.url), { type: "module" }));
   const ch = Array.from({ length: n }, () => []);
   idx.forEach((i, k) => ch[k % n].push(i));
   const key = coresKey();
@@ -524,7 +524,7 @@ let workerSeq = 0;
 function runInWorker(op, args = []) {
   return new Promise((resolve, reject) => {
     try {
-      if (!worker) worker = new Worker(new URL("./worker.js?v=529", import.meta.url), { type: "module" });
+      if (!worker) worker = new Worker(new URL("./worker.js?v=550", import.meta.url), { type: "module" });
     } catch (error) { reject(error); return; }
     const id = ++workerSeq;
     let snap;
@@ -565,7 +565,7 @@ async function searchGridsParallel() {
   snap0.variants = []; snap0.stalls = [];
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=529", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=550", import.meta.url), { type: "module" }));
   const runBatch = async (combos) => {
     const chunks = Array.from({ length: n }, () => []);
     combos.forEach((c, i) => chunks[i % n].push(c));
@@ -648,7 +648,7 @@ async function recommendParallel() {
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   const snap = structuredClone(state);
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=529", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=550", import.meta.url), { type: "module" }));
   const runBatch = async (combos) => {
     const chunks = Array.from({ length: n }, () => []);
     combos.forEach((c, i) => chunks[i % n].push(c));
@@ -1341,7 +1341,7 @@ async function searchCoreSpot(W, D) {
   snap.variants = []; snap.stalls = [];
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=529", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=550", import.meta.url), { type: "module" }));
   const runSpots = async (list, full = false, lite = false) => {
     if (!list.length) return [];
     const ch = Array.from({ length: n }, () => []);
@@ -1641,8 +1641,7 @@ document.addEventListener("keydown", (event) => {
 });
 // 램프 길이는 층고로 자동 고정(읽기 전용)
 
-$("place-split").addEventListener("click", placeSplitExample);
-$("place-overlap").addEventListener("click", placeOverlapExample);
+// (r542) 외부형 램프의 «분리 출입구»·«램프 일체형» 버튼 뺌
 $("add-core").addEventListener("click", addCore);
 $("add-stair").addEventListener("click", () => addStairCore());
 // 코어 삭제: 위 '선택'에서 고른 코어(또는 평면에서 누른 코어). 승강기 코어는 최소 1개 남김.
@@ -1717,6 +1716,15 @@ $("grid-lines")?.addEventListener("click", () => {
   state.showGridLines = !state.showGridLines;
   emit();
 });
+// (r534) 결과 «평면 편집»: 칸 그리기 켜기/끄기 — 켜면 평면을 끌어 사각형 안 빈자리에 칸을 넣음
+$("stall-draw")?.addEventListener("click", () => {
+  state.drawStalls = !state.drawStalls;
+  if (!state.drawStalls) toggleStallAdd(false);
+  emit();
+});
+// (r541) 칸 편집 밑 «추가»(클릭한 곳 근처에 일반 칸 하나) · «삭제»(고른 칸 지우기)
+$("stall-add")?.addEventListener("click", () => toggleStallAdd());
+$("stall-del")?.addEventListener("click", () => deleteSelectedStalls());
 // (r513) «충돌 칸» 버튼 뺌(고정 격자 엔진에선 기둥에 부딪혀 빠지는 칸이 거의 없음)
 $("overlay-file").addEventListener("change", (event) => {
   const file = event.target.files && event.target.files[0];
@@ -1904,7 +1912,7 @@ function playBuild() {
 
 async function ensureScene() {
   if (!sceneMount) {
-    sceneMount = import("./scene.js?v=529")
+    sceneMount = import("./scene.js?v=550")
       .then((module) => {
         const root = $("scene-root");
         if (!root) throw new Error("scene-root 없음");
@@ -2125,7 +2133,8 @@ function renderRecommendations() {
     const cons = [];
     if (m.valid) pros.push("동선·법규 검사 통과");
     if ((m.stalls || 0) === maxStalls) pros.push(`${picks.length}안 중 주차가 가장 많음 (${m.stalls}대)`);
-    if (m.connected && !(m.deadEnds > 0)) pros.push("막다른 차로 없이 한 바퀴 연결");
+    if (m.loop && !(m.deadEnds > 0)) pros.push("차로가 한 바퀴로 순환(회차 가능)");
+    else if (m.connected && !(m.deadEnds > 0)) pros.push("막다른 차로 없음");
     if (!(m.columnHits > 0)) pros.push("기둥과 칸 충돌 없음");
     if ((Number(m.unsupported) || 0) >= 20) cons.push(`기둥 없는 넓은 구간 약 ${m.unsupported}㎡ (보가 너무 길어짐)`);
     else pros.push("기둥 간격 12.5m 이내");
@@ -2146,6 +2155,7 @@ function renderRecommendations() {
       if (diff > 0) cons.push(`1안보다 ${diff}대 적음`);
     }
     if (m.deadEnds > 0) cons.push(`막다른 차로 ${m.deadEnds}곳`);
+    if (m.loop === false && m.valid) cons.push("순환 동선 없음(ㄷ자 — 램프로만 이어짐)");
     if (m.connected === false) cons.push("차로가 끊긴 곳 있음");
     if (m.columnHits > 0) cons.push(`기둥 충돌 ${m.columnHits}곳`);
     let head;
@@ -2237,6 +2247,13 @@ function render() {
     const glOn = wizardSlide === 8 && !showSheet && !showModel;
     $("grid-lines").hidden = !glOn;
     $("grid-lines").classList.toggle("on", Boolean(state.showGridLines));
+  }
+  if ($("stall-draw")) {
+    const sdOn = wizardSlide === 8 && !showSheet && !showModel;
+    $("stall-draw").hidden = !sdOn;
+    if (!sdOn) state.drawStalls = false;
+    $("stall-draw").classList.toggle("on", Boolean(state.drawStalls));
+    if ($("stall-edit-row")) $("stall-edit-row").hidden = !(sdOn && state.drawStalls);
   }
   if ($("tab-model")) $("tab-model").classList.toggle("on", showModel);
   if ($("tab-sheet")) $("tab-sheet").classList.toggle("on", showSheet);
@@ -2414,13 +2431,17 @@ function render() {
   renderDemand(info);
   const rows = [
     ["법정 필요 대수", `${info.required}대`],
-    ["실제 배치 대수", `${info.placed}대`],
+    ["층당 배치 대수", `${info.placed}대`],
     ["필요 지하층", info.floors ? `${info.floors}층` : "—"],
     ["총 주차대수", `${info.totalStalls}대`],
+    // (r543) 총 주차대수가 법정 필요 대수보다 몇 % 더(덜) 들어갔는지
+    ["법정 대비", info.required > 0 && info.totalStalls ? (() => {
+      const diff = info.totalStalls - info.required;
+      const pct = Math.round((diff / info.required) * 1000) / 10;
+      return diff >= 0 ? `+${pct}% (${diff}대 더)` : `${pct}% (${-diff}대 부족)`;
+    })() : "—"],
     ["1대당 면적", info.placed ? formatArea(info.areaPerStall) : "—"],
     ...(isReference() ? [["예시 도면 유사도", state.metrics ? `${info.similarity}점` : "—"]] : []),
-    ["차로 면적 비율", state.metrics ? `${Math.round(info.aisleRatio * 100)}%` : "—"],
-    ["동선 연결", state.plate ? (info.connected ? "연결" : "끊김") : "—"],
   ];
   if (state.siteType === "complex" && info.buildingCount) {
     rows.splice(1, 0, ["단지 구성", `동 ${info.buildingCount}개${info.stairCores ? ` · 계단 코어 ${info.stairCores}개` : ""}`]);
@@ -2468,10 +2489,7 @@ function render() {
       rows.push(["층간 본 경사", `${(state.metrics.rampLowerSlope * 100).toFixed(1)}% (도로변 3m 없음)`]);
     }
   }
-  if (state.metrics && state.trimDeadEnds) {
-    rows.push(["진입 불가 제외", `${state.metrics.unreachable || 0}칸`]);
-    rows.push(["정리한 막다른 차로", `${state.metrics.trimmedAisles || 0}곳`]);
-  }
+  // (r543) 결과창에서 차로 면적 비율·동선 연결·진입 불가 제외·정리한 막다른 차로 뺌
   if (info.stallTypes && info.stallTargets && info.stallTypes.total) {
     // 전체(층당 × 층수) 기준으로 표시하고, 괄호에 층당 개수
     const c = info.stallTypesTotal || info.stallTypes;
@@ -2565,7 +2583,6 @@ function render() {
   // 입구·출구를 따로 찍는 건 외부 램프 + 분리 출입구일 때만. 내부 램프·램프 일체형은 램프 입구가 곧 입출구다.
   const separateDoors = state.rampPlacement === "external" && state.entranceMode !== "integrated";
   if (!separateDoors && (state.tool === "entrance" || state.tool === "exit")) state.tool = "core";
-  $("door-mode-row").hidden = state.rampPlacement !== "external";   // 내부 램프는 램프 입구가 곧 입출구
   $("tools").hidden = !separateDoors;
   document.querySelectorAll("#tools button").forEach((button) => {
     button.classList.toggle("on", button.dataset.tool === state.tool);

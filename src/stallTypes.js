@@ -495,12 +495,29 @@ export function assignStallTypes(stalls = [], typeRules = stallRuleTargets(), op
       if (!strips.has(sp.key)) strips.set(sp.key, { items: [], near: Infinity, wide: sp.wide });
       const g = strips.get(sp.key); g.items.push(item); g.near = Math.min(g.near, item.near);
     }
-    // 2.6m 칸이 3대 이상 들어간 줄만 "줄"로 보고, 코어에 가까운 줄부터 통째로 확장형 — 목표를 채우면 멈춤
+    // 2.6m 칸이 3대 이상 들어간 줄만 "줄"로 봄.
+    // (r544) 넓힌 기둥 줄은 위 벽 줄부터 아래 벽 줄까지 «통째로» 확장형 — 줄 일부만 확장형으로 하고 위·아래 끝을 일반 칸으로 남기지 않음.
+    //   필요 대수를 채우는 줄 묶음 중 남는 대수가 가장 적은 것(같으면 줄 수 적은 것 → 코어 가까운 것). 남는 건 30%를 넘어도 그대로 둠.
+    //   그래서 필요 없는 줄(예: 코어 밑 줄)은 2.6m 일반 칸으로 남음.
     const order = [...strips.values()].filter((g) => g.wide && g.items.length >= 3).sort((p, q) => p.near - q.near);
-    for (const g of order) {
-      if (extendedLeft <= 0) break;
-      for (const item of g.items) { list[item.index].type = "extended"; extendedLeft -= 1; }
+    let pick = null;
+    if (order.length && order.length <= 14) {
+      const need = Math.max(0, extendedLeft);
+      for (let m = 1; m < (1 << order.length); m += 1) {
+        let sum = 0; let cnt = 0; let nearSum = 0;
+        for (let i = 0; i < order.length; i += 1) if (m & (1 << i)) { sum += order[i].items.length; cnt += 1; nearSum += order[i].near; }
+        if (sum < need) continue;
+        const sc = [sum - need, cnt, nearSum];
+        if (!pick || sc[0] < pick.sc[0] || (sc[0] === pick.sc[0] && (sc[1] < pick.sc[1] || (sc[1] === pick.sc[1] && sc[2] < pick.sc[2])))) pick = { m, sc };
+      }
     }
+    const chosen = pick ? order.filter((g, i) => pick.m & (1 << i)) : order;   // 다 써도 모자라면 전부
+    for (const g of chosen) {
+      if (!pick && extendedLeft <= 0) break;
+      for (const item of g.items) { list[item.index].type = "extended"; list[item.index].extStrip = true; extendedLeft -= 1; }
+    }
+    // 통째 줄로 정한 건 남아도 덜어내지 않음
+    if (pick && extendedLeft < 0) extendedLeft = 0;
     // (r508) 층당 필요한 대수보다 많이 정해졌으면 남는 만큼 일반 칸으로 — 옆에 확장형이 없는 외톨이 칸부터, 그다음 코어에서 먼 칸부터
     if (extendedLeft < 0) {
       const ext = scored.filter((it) => list[it.index].type === "extended");
@@ -517,12 +534,18 @@ export function assignStallTypes(stalls = [], typeRules = stallRuleTargets(), op
         list[live[0].index].type = "general"; extendedLeft += 1;
       }
     }
+    if (!globalThis.__extStripOnly) roundUpPartialBays(list);
     // 그래도 모자라면 남은 2.6m 칸을 코어 가까운 순으로(줄 넓히기 비교 중에는 안 함)
     for (const item of scored) {
       if (extendedLeft <= 0 || globalThis.__extStripOnly) break;
       if (!eligible(item)) continue;
       const stall = list[item.index];
       if (isWide(stall) && stall.type === "general") { stall.type = "extended"; extendedLeft -= 1; }
+    }
+    if (!globalThis.__extStripOnly) {
+      const before = list.filter((st) => st.type === "extended").length;
+      roundUpPartialBays(list);
+      extendedLeft -= list.filter((st) => st.type === "extended").length - before;
     }
   }
 
@@ -580,10 +603,47 @@ export function assignStallTypes(stalls = [], typeRules = stallRuleTargets(), op
 
 
 /** (r515) 칸을 마지막에 걸러 낸 뒤 확장형이 필요 대수보다 많으면 남는 만큼 일반 칸으로 — 옆에 확장형이 없는 외톨이부터, 그다음 코어에서 먼 칸부터 */
+/**
+ * (r531) 한 기둥칸(같은 줄에서 기둥 없이 맞닿아 이어진 칸들) 안에 확장형과 일반 칸이 섞여 있으면,
+ * 그 칸들이 모두 2.6m 폭이면 통째로 확장형으로 — 남는 확장형을 줄이다 가운데 한 칸만 외톨이로 남는 것 방지(30%를 넘어도 됨).
+ */
+export function roundUpPartialBays(list) {
+  const along = (st) => Math.min(st.w, st.d);
+  const horiz = (st) => st.d >= st.w;   // 칸이 세로로 길면 줄은 가로(x)로 이어짐
+  const rows = new Map();
+  list.forEach((st) => {
+    if (!st || st._drop || st.parallel || (st.type !== "general" && st.type !== "extended")) return;
+    const h = horiz(st);
+    const k = h ? `h|${st.y.toFixed(2)}|${st.d.toFixed(2)}` : `v|${st.x.toFixed(2)}|${st.w.toFixed(2)}`;
+    if (!rows.has(k)) rows.set(k, []);
+    rows.get(k).push(st);
+  });
+  rows.forEach((arr, k) => {
+    const h = k[0] === "h";
+    const pos = (st) => (h ? st.x : st.y);
+    const len = (st) => (h ? st.w : st.d);
+    arr.sort((a, b) => pos(a) - pos(b));
+    let run = [];
+    const flush = () => {
+      if (run.length >= 2 && run.some((st) => st.type === "extended") && run.some((st) => st.type === "general") && run.every((st) => along(st) >= 2.59)) {
+        run.forEach((st) => { st.type = "extended"; });
+      }
+      run = [];
+    };
+    arr.forEach((st) => {
+      const prev = run[run.length - 1];
+      if (prev && Math.abs(pos(prev) + len(prev) - pos(st)) > 0.05) flush();
+      run.push(st);
+    });
+    flush();
+  });
+  return list;
+}
+
 export function trimExtendedTo(list, target, cores = []) {
   const ext = list.filter((st) => st.type === "extended");
   let over = ext.length - Math.max(0, target || 0);
-  if (over <= 0) return list;
+  if (over <= 0) return roundUpPartialBays(list);
   const touch = (a, b) => {
     const gx = Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w);
     const gy = Math.max(a.y, b.y) - Math.min(a.y + a.d, b.y + b.d);
@@ -595,12 +655,13 @@ export function trimExtendedTo(list, target, cores = []) {
     return Math.min(...cores.map((c) => Math.hypot(Math.max(c.x - cx, 0, cx - (c.x + c.w)), Math.max(c.y - cy, 0, cy - (c.y + c.d)))));
   };
   while (over > 0) {
-    const live = list.filter((st) => st.type === "extended");
+    // (r544) 넓힌 기둥 줄을 통째로 확장형으로 한 칸(extStrip)은 줄이 깨지지 않게 덜어내지 않음
+    const live = list.filter((st) => st.type === "extended" && !st.extStrip);
     if (!live.length) break;
     const nb = (st) => live.filter((o) => o !== st && touch(st, o)).length;
     live.sort((p, q) => (nb(p) - nb(q)) || (near(q) - near(p)));
     live[0].type = "general";
     over -= 1;
   }
-  return list;
+  return roundUpPartialBays(list);
 }

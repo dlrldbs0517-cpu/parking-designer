@@ -1,8 +1,10 @@
-import { calculateDemand, emptyDemand } from "./demand.js?v=529";
-import { stallRuleTargets } from "./stallTypes.js?v=529";
+import { calculateDemand, emptyDemand } from "./demand.js?v=550";
+import { stallRuleTargets } from "./stallTypes.js?v=550";
 import {
   extendedRequired,
   STALL_W_EXTENDED,
+  rampFootprint as rampFootprintL,
+  rampsForLevel,
   basementCount,
   bestLayoutFor,
   clampCore,
@@ -31,7 +33,7 @@ import {
   coreGridLines,
   fixedGridVariants,
   towerTransferNotes,
-} from "./layout.js?v=529";
+} from "./layout.js?v=550";
 import {
   addModule as chainAddModule,
   applyPlateMeta,
@@ -46,7 +48,7 @@ import {
   analyzeOnPlate,
   buildChain,
   buildChain as buildRampChain,
-} from "./rampModules.js?v=529";
+} from "./rampModules.js?v=550";
 import {
   normalizePolygon,
   outsideBlockRects,
@@ -55,7 +57,7 @@ import {
   polygonFromPlate,
   rectPolygon,
   validatePolygon,
-} from "./polygon.js?v=529";
+} from "./polygon.js?v=550";
 
 export const state = {
   step: 1,
@@ -85,7 +87,8 @@ export const state = {
   pruneFragments: true,  // 줄에서 떨어진 1~2대 조각 칸 빼기
   gridOnly: true,        // (2026-11-30) 기둥 격자 반듯한 안(격자 우선 엔진) 우선
   removedCols: [],       // (2026-11-30) 코어 단계에서 뺀 격자 교점 기둥 "x,y"
-  removedStalls: [],     // (2026-11-30) 결과 단계에서 Shift+클릭으로 뺀 주차칸(칸 중심 "x,y")
+  removedStalls: [],
+  addedStalls: [],       // (r534) 결과 평면에서 끌어서 직접 넣은 칸     // (2026-11-30) 결과 단계에서 Shift+클릭으로 뺀 주차칸(칸 중심 "x,y")
   corePlaced: false,
   corePreview: null,  // 코어 단계: 고른 크기가 놓일 자리 미리보기(깜빡임)
   coreFlash: null,    // 코어 단계: 목록에서 고른 코어 잠깐 깜빡임 {index, until}  // 코어 단계: 사용자가 크기 정하고 「코어 놓기」를 눌러야 코어가 생김
@@ -366,7 +369,8 @@ export function issueGroups() {
       }
       continue;
     }
-    const label = issue.label || issue.message || String(issue.type || issue);
+    let label = issue.label || issue.message || String(issue.type || issue);
+    if (issue.marks && issue.marks.length) label += " (평면에 빨간 점으로 깜빡이는 자리)";   // (r537)
     // 대지·겹침·안내: 3D 보기는 가능 — 경고로만 표시
     if (
       issue.type === "notice"
@@ -491,9 +495,28 @@ export function applyGridLineMoves(cols) {
 export function addGridLineMove(axis, from, to) {
   if (Math.abs(to - from) < 0.005) return;
   state.gridLineMoves = (state.gridLineMoves || []).concat([{ axis, from: Math.round(from * 1000) / 1000, to: Math.round(to * 1000) / 1000 }]);
+  // (r539) 빠진 기둥 자리(빨간 점)도 그 기둥 줄과 같이 옮김 → 옮긴 자리가 비면 기둥을 다시 세움
+  const k = axis === "x" ? "x" : "y";
+  state.issues = (state.issues || []).map((it) => {
+    if (!it || !it.marks || !it.marks.length) return it;
+    return { ...it, marks: it.marks.map((m) => (Math.abs(m[k] - from) <= 0.03 ? { ...m, [k]: Math.round(to * 1000) / 1000 } : m)) };
+  });
+  restoreLostColumns();
 }
 function adopt(result, keepObjects) {
   state.allStalls = result.stalls || [];
+  // (r536) 손으로 옮긴 칸의 원래 자리는 숨김
+  if ((state.hiddenStalls || []).length) {
+    const hid = new Set(state.hiddenStalls);
+    state.allStalls = state.allStalls.filter((st) => !hid.has(stallKey(st)));
+  }
+  // (r534) 손으로 넣은 칸: 새 배치의 칸·차로·기둥·코어와 안 겹치면 그대로 남김
+  if ((state.addedStalls || []).length) {
+    const ov = (a, b) => a.x < b.x + b.w - 0.02 && b.x < a.x + a.w - 0.02 && a.y < b.y + b.d - 0.02 && b.y < a.y + a.d - 0.02;
+    const blocks = state.allStalls.concat(result.aisles || [], result.columns || [], (keepObjects ? state.cores : result.cores) || []);
+    state.addedStalls = state.addedStalls.filter((m) => !blocks.some((b) => b && ov(m, b)));
+    state.allStalls = state.allStalls.concat(state.addedStalls);
+  }
   const rm = new Set(state.removedStalls || []);
   state.stalls = rm.size ? state.allStalls.filter((st) => !rm.has(stallKey(st))) : state.allStalls;
   state.aisles = result.aisles;
@@ -520,6 +543,8 @@ function adopt(result, keepObjects) {
     syncCore();
   }
   appendTransferNotes();
+  // (r550) 기둥 격자 우선 — 배치를 받자마자 칸에만 막힌 빠진 기둥은 다시 세움
+  try { restoreLostColumns(); } catch (e) { /* 그대로 */ }
 }
 
 function appendTransferNotes() {
@@ -555,7 +580,8 @@ export function refreshVariants(quick = false) {
     const base0 = fixedOnes.length ? fixedOnes : all;   // 고정 엔진 안이 있으면 그것만(예전 엔진 안은 기둥이 불규칙)
     const ok = base0.filter((v) => v.metrics && v.metrics.valid && !(v.metrics.deadEnds > 0));
     const extBad = (v) => (v.metrics && v.metrics.extShort > 0 ? 1 : 0);   // (r502) 확장형 30% 못 채운 안은 뒤로
-    const pool = (ok.length ? ok : base0).slice().sort((a, b) => extBad(a) - extBad(b) || (b.metrics.stalls || 0) - (a.metrics.stalls || 0) || (Number(a.metrics.voidArea) || 0) - (Number(b.metrics.voidArea) || 0));
+    const noLoop = (v) => (v.metrics && v.metrics.loop === false ? 1 : 0);   // (r540) 순환 안 되는 안(ㄷ자)은 뒤로
+    const pool = (ok.length ? ok : base0).slice().sort((a, b) => noLoop(a) - noLoop(b) || extBad(a) - extBad(b) || (b.metrics.stalls || 0) - (a.metrics.stalls || 0) || (Number(a.metrics.voidArea) || 0) - (Number(b.metrics.voidArea) || 0));
     const axisOf = (v) => (v.spec && v.spec.axis) || (v.metrics && v.metrics.axis) || "";
     const first = pool[0];
     const second = pool.find((v) => v !== first && axisOf(v) && axisOf(v) !== axisOf(first));
@@ -570,6 +596,8 @@ export function applyVariant(index) {
   state.gridLineMoves = [];   // (r516) 다른 안을 고르면 기둥 줄 이동은 처음부터
   state.variantIndex = index;
   state.removedStalls = [];
+  state.addedStalls = [];
+  state.hiddenStalls = []; state.coreHidden = [];
   // 기둥 간격 자동으로 고른 안이면 그 격자를 상태에도 반영(이후 평면·도면·3D가 같은 격자)
   if (variant.grid) {
     state.spansX = variant.grid.sx.join(", ");
@@ -957,7 +985,7 @@ function bestValid(variants) {
   (variants || []).forEach((v) => {
     const m = v.metrics || {};
     // (r502) 확장형 30%를 채운 격자 우선(법규) → 그다음 대수
-    const score = (m.valid ? 100000 : 0) + (m.valid && !(m.extShort > 0) ? 50000 : 0) + (m.stalls || 0) * 100 - (Number(m.areaPerStall) || 99);
+    const score = (m.valid ? 100000 : 0) + 0 + (m.valid && !(m.extShort > 0) ? 50000 : 0) + (m.stalls || 0) * 100 - (Number(m.areaPerStall) || 99);
     if (!best || score > best.score) best = { v, score };
   });
   return best;
@@ -2120,6 +2148,52 @@ export function moveRampFree(id, x, y, { live = false } = {}) {
   }
 }
 
+/** (r533) 사슬 램프 시작점을 0.5m 눈금 없이 그대로 옮김(결과 화면 미세 이동용). live면 그리기만 */
+export function setRampStartExact(id, x, y, { live = true } = {}) {
+  const idx = state.ramps.findIndex((r) => r.id === id);
+  if (idx < 0 || !state.plate) return;
+  const cur = ensureModules(state.ramps[idx], state.plate);
+  if (!Array.isArray(cur.modules) || !cur.modules.length) return;
+  const legal = Number(state.plate.legalStalls) || Number(state.demand?.required) || 0;
+  const { ramp: synced } = applyPlateMeta({ ...cur, x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 }, state.plate, { legalStalls: legal });
+  state.ramps[idx] = synced;
+  if (state.entranceMode === "integrated") syncIntegrated(synced);
+  if (live) emit();
+}
+
+/**
+ * (r533) 결과 «평면 편집»에서 램프를 조금 옮기기 — 칸·기둥 배치가 그대로일 때만 받아들임(차로·접근 차로만 새 램프 자리에 맞춰짐).
+ * orig: 끌기 전 램프(되돌리기용). 반환 { ok, reason }
+ */
+export function shiftRampKeepLayout(id, x, y, orig) {
+  const idx = state.ramps.findIndex((r) => r.id === id);
+  if (idx < 0 || !state.plate) return { ok: false, reason: "램프를 찾지 못했어요." };
+  const revert = (reason) => { state.ramps[idx] = orig; emit(); return { ok: false, reason }; };
+  setRampStartExact(id, x, y, { live: false });
+  const cur = state.variants?.[state.variantIndex] || null;
+  let vs = [];
+  try {
+    vs = fixedGridVariants({
+      plate: { ...state.plate, gridOnly: true }, cores: state.cores, openings: alignedOpenings(), ramps: state.ramps, rampPlacement: state.rampPlacement,
+      entranceMode: state.entranceMode, circulation: state.circulation, lockRamp: true, lockCores: true,
+    }) || [];
+  } catch (e) { vs = []; }
+  const pick = (cur && vs.find((v) => v.name === cur.name)) || vs.find((v) => v.axis === state.axis) || null;
+  if (!pick || !pick.metrics || !pick.metrics.valid) return revert("거기로 옮기면 차로가 끊겨요.");
+  const key = (st) => `${st.x.toFixed(2)},${st.y.toFixed(2)},${st.w.toFixed(2)},${st.d.toFixed(2)}`;
+  const was = new Set((state.allStalls || state.stalls || []).map(key));
+  const now = (pick.stalls || []).map(key);
+  const sameStalls = now.length === was.size && now.every((k) => was.has(k));
+  const colsWas = cur && cur.columns ? cur.columns.length : (state.columns || []).length;
+  if (!sameStalls || (pick.columns || []).length !== colsWas) return revert("거기로 옮기면 칸 배치가 바뀌어요. 배치가 그대로인 범위까지만 옮길 수 있어요.");
+  const keepRemoved = state.removedStalls;
+  adopt(pick, true);
+  state.removedStalls = keepRemoved;
+  if (cur) state.variants[state.variantIndex] = { ...pick, recommended: cur.recommended, ramps: state.ramps.map((r) => ({ ...r })) };
+  emit();
+  return { ok: true };
+}
+
 export function rotateSelectedRamp(quarter = 1) {
   const selected = selectedRamp();
   if (!selected || !state.plate) return;
@@ -2391,12 +2465,361 @@ function round1(value) {
   return Math.round(value * 10) / 10;
 }
 
+/** (r536) 손으로 칸을 넣거나 옮길 때 피해야 할 것들(skip = 옮기는 그 칸은 빼고) */
+function manualBlocks(skip) {
+  const P = state.plate;
+  const clr = P && P.minClear != null ? Number(P.minClear) : 0.05;
+  const skipSet = new Set(Array.isArray(skip) ? skip : [skip]);
+  const blocks = (state.allStalls || state.stalls || []).filter((st) => !skipSet.has(st))
+    .concat((state.aisles || []).filter((a) => a && a.w > 0 && a.d > 0))
+    .concat((state.columns || []).map((c) => ({ x: c.x - clr, y: c.y - clr, w: c.w + 2 * clr, d: c.d + 2 * clr })))
+    .concat(state.cores || []);
+  try { (rampKeepOut(state.ramps, P) || []).forEach((b) => blocks.push(b)); } catch (e) { /* 없음 */ }
+  try {
+    const mode = state.lowerRampMode || P.lowerRampMode || "alternate";
+    [0, 1].forEach((lv) => rampsForLevel(state.ramps, P, lv, mode, state.lowerRampOverrides).forEach((r) => {
+      let f = null; try { f = rampFootprintL(r, P); } catch (e) { f = null; }
+      if (f) blocks.push(f);
+    }));
+  } catch (e) { /* 없음 */ }
+  return blocks;
+}
+
+/** (r536) 칸 자리 검사: 평면 안·아무것도 안 겹침·칸 앞(긴 변 쪽이 아니라 짧은 변 쪽)이 차로에 닿음 → { ok, face } */
+export function stallSpotCheck(rect, skip = null) {
+  const P = state.plate;
+  if (!P || !rect) return { ok: false };
+  if (rect.x < -0.01 || rect.y < -0.01 || rect.x + rect.w > P.width + 0.01 || rect.y + rect.d > P.depth + 0.01) return { ok: false, why: "평면 밖" };
+  const ov = (a, b) => a.x < b.x + b.w - 0.02 && b.x < a.x + a.w - 0.02 && a.y < b.y + b.d - 0.02 && b.y < a.y + a.d - 0.02;
+  if (manualBlocks(skip).some((b) => b && ov(rect, b))) return { ok: false, why: "겹침" };
+  const aisles = (state.aisles || []).filter((a) => a && a.w > 0 && a.d > 0);
+  const long = rect.d >= rect.w;   // 세로로 긴 칸이면 앞은 위(n) 또는 아래(s)
+  const fronts = long
+    ? [["s", { x: rect.x, y: rect.y - 0.4, w: rect.w, d: 0.4 }], ["n", { x: rect.x, y: rect.y + rect.d, w: rect.w, d: 0.4 }]]
+    : [["w", { x: rect.x - 0.4, y: rect.y, w: 0.4, d: rect.d }], ["e", { x: rect.x + rect.w, y: rect.y, w: 0.4, d: rect.d }]];
+  const area = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.d, b.y + b.d) - Math.max(a.y, b.y));
+  let best = null;
+  fronts.forEach(([face, f]) => {
+    const cov = aisles.reduce((t, a) => t + area(f, a), 0) / (f.w * f.d);
+    if (cov >= 0.7 && (!best || cov > best.cov)) best = { face, cov };
+  });
+  if (!best) return { ok: false, why: "앞이 차로에 안 닿음" };
+  return { ok: true, face: best.face };
+}
+
+/**
+ * (r538) 여러 칸 한꺼번에 옮기기: list(칸 객체들)를 (dx, dy)만큼. 모두 자리가 맞을 때만 옮김.
+ * 서로는 장애물로 안 봄(같이 움직이니까).
+ */
+export function moveStallsBy(list, dx, dy) {
+  const all = state.allStalls || state.stalls || [];
+  const group = (list || []).filter((st) => all.includes(st));
+  if (!group.length) return { ok: false, why: "고른 칸이 없음" };
+  const r3 = (v) => Math.round(v * 1000) / 1000;
+  const moved = [];
+  for (const st of group) {
+    const rect = { x: r3(st.x + dx), y: r3(st.y + dy), w: st.w, d: st.d };
+    const chk = stallSpotCheck(rect, group);
+    if (!chk.ok) return { ok: false, why: chk.why };
+    moved.push({ ...st, ...rect, aisle: chk.face, manual: true, phase: "manual" });
+  }
+  // 옮긴 칸끼리도 겹치면 안 됨(이동량이 같아서 원래 안 겹쳤으면 안 겹침)
+  const gset = new Set(group);
+  const hid = group.filter((st) => !st.manual).map((st) => stallKey(st));
+  state.hiddenStalls = (state.hiddenStalls || []).concat(hid);
+  state.addedStalls = (state.addedStalls || []).filter((m) => !group.some((st) => st.manual && Math.abs(m.x - st.x) < 0.01 && Math.abs(m.y - st.y) < 0.01)).concat(moved);
+  state.allStalls = all.filter((q) => !gset.has(q)).concat(moved);
+  const rm = new Set(state.removedStalls || []);
+  state.stalls = state.allStalls.filter((q) => !rm.has(stallKey(q)));
+  restoreLostColumns();
+  emit();
+  return { ok: true, moved };
+}
+
+/**
+ * (r538) 빠진 고정 기둥 자리(주의의 빨간 점)가 비면(칸·차로·코어·램프와 안 겹치면) 기둥을 다시 세우고 점을 지움.
+ */
+export function restoreLostColumns() {
+  const P = state.plate;
+  if (!P || !(state.issues || []).some((it) => it && it.marks && it.marks.length)) return 0;
+  const cw = Number(P.columnWidth) || 0.5; const cd = Number(P.columnDepth) || cw;
+  const clr = P.minClear != null ? Number(P.minClear) : 0.05;
+  const ov = (a, b) => a.x < b.x + b.w - 1e-4 && b.x < a.x + a.w - 1e-4 && a.y < b.y + b.d - 1e-4 && b.y < a.y + a.d - 1e-4;
+  // 칸과는 맞닿아도 됨(엔진도 기둥을 칸 끝에 바로 붙여 둠) — 겹치지만 않으면
+  void clr;
+  // (r550) 기둥 격자가 우선: 칸은 막는 것으로 안 봄(기둥을 세우고 겹친 칸을 뺌). 차로·코어·램프만 막음
+  const blocks = ((state.aisles || []).filter(Boolean)).concat(state.cores || []);
+  try { (rampKeepOut(state.ramps, P) || []).forEach((b) => blocks.push(b)); } catch (e) { /* 없음 */ }
+  const dropStalls = [];
+  let added = 0;
+  state.issues = (state.issues || []).map((it) => {
+    if (!it || !it.marks || !it.marks.length) return it;
+    const left = [];
+    it.marks.forEach((m) => {
+      const col = { x: Math.round((m.x - cw / 2) * 1000) / 1000, y: Math.round((m.y - cd / 2) * 1000) / 1000, w: cw, d: cd, phase: "column", restored: true };
+      const exists = (state.columns || []).some((c) => Math.abs(c.x + c.w / 2 - m.x) < 0.05 && Math.abs(c.y + c.d / 2 - m.y) < 0.05);
+      if (exists || !blocks.some((b) => b && ov(col, b))) {
+        if (!exists) {
+          state.columns = (state.columns || []).concat([col]); added += 1;
+          (state.allStalls || state.stalls || []).forEach((q) => { if (ov(col, q) && !dropStalls.includes(q)) dropStalls.push(q); });
+        }
+      } else left.push(m);
+    });
+    if (!left.length) return null;
+    return { ...it, marks: left, label: it.label.replace(/고정 기둥 \d+개/, `고정 기둥 ${left.length}개`) };
+  }).filter(Boolean);
+  if (dropStalls.length) {
+    const man = dropStalls.filter((q) => q.manual);
+    state.addedStalls = (state.addedStalls || []).filter((m) => !man.some((q) => Math.abs(m.x - q.x) < 0.01 && Math.abs(m.y - q.y) < 0.01));
+    state.hiddenStalls = (state.hiddenStalls || []).concat(dropStalls.filter((q) => !q.manual).map((q) => stallKey(q)));
+    const ds = new Set(dropStalls);
+    state.allStalls = (state.allStalls || state.stalls || []).filter((q) => !ds.has(q));
+    const rm = new Set(state.removedStalls || []);
+    state.stalls = state.allStalls.filter((q) => !rm.has(stallKey(q)));
+  }
+  return added;
+}
+
+/** (r536) 칸 옮기기: pt에 있는 칸을 (nx, ny)로. 자리가 맞으면 옮기고 true */
+export function moveStallTo(pt, nx, ny) {
+  const all = state.allStalls || state.stalls || [];
+  const inside = (st) => pt.x >= st.x && pt.x <= st.x + st.w && pt.y >= st.y && pt.y <= st.y + st.d;
+  const st = all.find(inside);
+  if (!st) return { ok: false, why: "칸이 없음" };
+  const r3 = (v) => Math.round(v * 1000) / 1000;
+  const rect = { x: r3(nx), y: r3(ny), w: st.w, d: st.d };
+  const chk = stallSpotCheck(rect, st);
+  if (!chk.ok) return chk;
+  const moved = { ...st, ...rect, aisle: { s: "s", n: "n", w: "w", e: "e" }[chk.face] && ({ s: "s", n: "n", w: "w", e: "e" })[chk.face], manual: true, phase: "manual" };
+  // 칸의 aisle 값 = 칸에서 본 차로 쪽(엔진 표기와 같게: 앞이 아래면 "s")
+  moved.aisle = chk.face;
+  if (st.manual) state.addedStalls = (state.addedStalls || []).filter((m) => m !== st && !(Math.abs(m.x - st.x) < 0.01 && Math.abs(m.y - st.y) < 0.01));
+  else state.hiddenStalls = (state.hiddenStalls || []).concat([stallKey(st)]);
+  state.addedStalls = (state.addedStalls || []).concat([moved]);
+  state.allStalls = all.filter((q) => q !== st).concat([moved]);
+  const rm = new Set(state.removedStalls || []);
+  state.stalls = state.allStalls.filter((q) => !rm.has(stallKey(q)));
+  restoreLostColumns();
+  emit();
+  return { ok: true };
+}
+
+/**
+ * (r534) 결과 평면: 끌어서 그린 사각형 안에 칸 넣기. 차로 긴 변 옆 5m 띠에서, 사각형 안에 중심이 오는 자리만
+ * (칸·차로·기둥(+이격)·코어·램프와 안 겹치게, 칸 앞이 그 차로에 닿게). 넣은 칸 수를 돌려줌.
+ */
+export function addStallsInRect(rect) {
+  const P = state.plate;
+  if (!P || !rect || rect.w < 0.5 || rect.d < 0.5) return 0;
+  const SW = 2.5; const SD = 5.0;
+  const ov = (a, b) => a.x < b.x + b.w - 0.02 && b.x < a.x + a.w - 0.02 && a.y < b.y + b.d - 0.02 && b.y < a.y + a.d - 0.02;
+  const aisles = (state.aisles || []).filter((a) => a && a.w > 0 && a.d > 0);
+  const blocks = manualBlocks(null);
+  const inRect = (st) => { const cx = st.x + st.w / 2; const cy = st.y + st.d / 2; return cx >= rect.x && cx <= rect.x + rect.w && cy >= rect.y && cy <= rect.y + rect.d; };
+  const out = [];
+  aisles.forEach((a) => {
+    const alongX = a.w >= a.d;
+    (alongX ? ["s", "n"] : ["w", "e"]).forEach((side) => {
+      const strip = side === "s" ? { x: a.x, y: a.y - SD, w: a.w, d: SD } : side === "n" ? { x: a.x, y: a.y + a.d, w: a.w, d: SD }
+        : side === "w" ? { x: a.x - SD, y: a.y, w: SD, d: a.d } : { x: a.x + a.w, y: a.y, w: SD, d: a.d };
+      if (strip.x < -0.01 || strip.y < -0.01 || strip.x + strip.w > P.width + 0.01 || strip.y + strip.d > P.depth + 0.01) return;
+      // 띠 중 사각형과 겹치는 구간만
+      const lo = Math.max(alongX ? strip.x : strip.y, alongX ? rect.x : rect.y);
+      const hi = Math.min(alongX ? strip.x + strip.w : strip.y + strip.d, alongX ? rect.x + rect.w : rect.y + rect.d);
+      if (hi - lo < SW - 0.01) return;
+      let u = lo;
+      while (u + SW <= hi + 1e-6) {
+        const st = alongX ? { x: u, y: strip.y, w: SW, d: SD } : { x: strip.x, y: u, w: SD, d: SW };
+        const hitB = blocks.concat(out).find((b) => b && ov(st, b));
+        if (!hitB && inRect(st)) {
+          out.push({ ...st, type: "general", manual: true, phase: "manual", aisle: { s: "n", n: "s", w: "e", e: "w" }[side], along: alongX ? "x" : "y" });
+          u += SW;
+        } else if (hitB) {
+          // 막힌 것 끝까지 건너뜀
+          const end = alongX ? hitB.x + hitB.w : hitB.y + hitB.d;
+          u = Math.max(u + 0.05, Math.round(end * 100) / 100);
+        } else u += 0.1;
+      }
+    });
+  });
+  if (!out.length) return 0;
+  const r2 = (v) => Math.round(v * 1000) / 1000;
+  const add = out.map((st) => ({ ...st, x: r2(st.x), y: r2(st.y) }));
+  state.addedStalls = (state.addedStalls || []).concat(add);
+  state.allStalls = (state.allStalls || state.stalls || []).concat(add);
+  const rm = new Set(state.removedStalls || []);
+  state.stalls = state.allStalls.filter((st) => !rm.has(stallKey(st)));
+  emit();
+  return add.length;
+}
+
+/**
+ * (r545) 결과 «평면 편집»: 코어 크기를 기둥선에 맞춰 바꿈(다시 배치하지 않음).
+ * 새 코어 자리에 걸린 칸은 숨기고, 코어 안쪽에 들어간 기둥은 뺌(코어 벽이 받음). 줄여서 빈 기둥선 교점엔 기둥을 다시 세움.
+ * 차로·램프 구역·다른 코어와 겹치면 안 바꾸고 { ok:false, why }.
+ */
+export function resizeCoreResult(index, rect) {
+  const P = state.plate; const c = state.cores[index];
+  if (!P || !c || !rect) return { ok: false, why: "코어 없음" };
+  const ov = (a, b, e = 0.05) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > e && Math.min(a.y + a.d, b.y + b.d) - Math.max(a.y, b.y) > e;
+  if ((state.aisles || []).some((a) => a && ov(rect, a))) return { ok: false, why: "차로와 겹쳐요" };
+  let keep = [];
+  try { keep = rampKeepOut(state.ramps, P) || []; } catch (e) { keep = []; }
+  if (keep.some((b) => b && ov(rect, b))) return { ok: false, why: "램프·진입 구역과 겹쳐요" };
+  if (state.cores.some((o, j) => j !== index && ov(rect, o))) return { ok: false, why: "다른 코어와 겹쳐요" };
+  const old = { x: c.x, y: c.y, w: c.w, d: c.d };
+  const next = { ...c, x: rect.x, y: rect.y, w: rect.w, d: rect.d, manualSize: true, grid: true };
+  if (!c.interiorEdit) delete next.interior;   // 안쪽(계단·승강기)은 새 크기로 다시 그림
+  state.cores = state.cores.map((o, j) => (j === index ? clampCore(next, P) : o));
+  const nc = state.cores[index];
+  // 전에 코어 키울 때 숨긴 칸 중 이제 비는 자리는 되살림
+  if ((state.coreHidden || []).length) {
+    const blocksR = (state.allStalls || state.stalls || []).concat(state.aisles || [], state.cores || [], state.columns || [], keep);
+    const back = []; const stay = [];
+    state.coreHidden.forEach((q) => (blocksR.some((b) => b && ov(q, b, 0.02)) ? stay : back).push(q));
+    if (back.length) {
+      const keys = new Set(back.filter((q) => !q.manual).map((q) => stallKey(q)));
+      state.hiddenStalls = (state.hiddenStalls || []).filter((k) => !keys.has(k));
+      state.addedStalls = (state.addedStalls || []).concat(back.filter((q) => q.manual));
+      state.allStalls = (state.allStalls || state.stalls || []).concat(back);
+    }
+    state.coreHidden = stay;
+  }
+  // 걸린 칸 숨기기
+  const all = state.allStalls || state.stalls || [];
+  const hit = all.filter((q) => ov(q, nc, 0.02));
+  if (hit.length) {
+    const man = hit.filter((q) => q.manual);
+    state.addedStalls = (state.addedStalls || []).filter((m) => !man.some((q) => Math.abs(m.x - q.x) < 0.01 && Math.abs(m.y - q.y) < 0.01));
+    state.hiddenStalls = (state.hiddenStalls || []).concat(hit.filter((q) => !q.manual).map((q) => stallKey(q)));
+    state.coreHidden = (state.coreHidden || []).concat(hit);
+    const hs = new Set(hit);
+    state.allStalls = all.filter((q) => !hs.has(q));
+    const rm = new Set(state.removedStalls || []);
+    state.stalls = state.allStalls.filter((q) => !rm.has(stallKey(q)));
+  }
+  // 코어 안쪽(변 위 제외) 기둥 빼기
+  const inside = (cx, cy, r) => cx > r.x + 0.05 && cx < r.x + r.w - 0.05 && cy > r.y + 0.05 && cy < r.y + r.d - 0.05;
+  const cols = state.columns || [];
+  let removed = 0;
+  state.columns = cols.filter((q) => { const k = inside(q.x + q.w / 2, q.y + q.d / 2, nc); if (k) removed += 1; return !k; });
+  // 줄여서 비게 된 자리: 기둥선 교점에 기둥 다시 세우기(칸·차로·코어와 안 겹칠 때)
+  let added = 0;
+  const grp = (vals) => { const out = []; vals.slice().sort((a, b) => a - b).forEach((v) => { if (!out.length || Math.abs(v - out[out.length - 1]) > 0.03) out.push(v); }); return out; };
+  const xs = grp(state.columns.map((q) => q.x + q.w / 2)); const ys = grp(state.columns.map((q) => q.y + q.d / 2));
+  const cw = Number(P.columnWidth) || 0.5; const cd = Number(P.columnDepth) || cw;
+  const blocks = (state.stalls || []).concat(state.aisles || [], state.cores || [], keep);
+  xs.forEach((x) => ys.forEach((y) => {
+    if (!inside(x, y, old) || inside(x, y, nc)) return;
+    if (state.columns.some((q) => Math.abs(q.x + q.w / 2 - x) < 0.05 && Math.abs(q.y + q.d / 2 - y) < 0.05)) return;
+    const col = { x: Math.round((x - cw / 2) * 1000) / 1000, y: Math.round((y - cd / 2) * 1000) / 1000, w: cw, d: cd, phase: "column", restored: true };
+    if (blocks.some((b) => b && ov(col, b, 1e-4) && !(b === nc))) return;
+    state.columns = state.columns.concat([col]); added += 1;
+  }));
+  { const rm = new Set(state.removedStalls || []); state.stalls = (state.allStalls || []).filter((q) => !rm.has(stallKey(q))); }
+  restoreLostColumns();
+  emit();
+  return { ok: true, hidden: hit.length, removedCols: removed, addedCols: added };
+}
+
+/** (r541) 칸 하나 넣기용: 지금 장애물 목록(마우스 따라다니는 미리보기에서 매번 다시 안 만들려고) */
+export function stallBlocks() { return manualBlocks(null); }
+
+/**
+ * (r541) pt 가까이에 일반 칸(2.5×5) 하나 들어갈 자리 찾기. 차로 긴 변 옆 5m 띠 안에서,
+ * 아무것도 안 겹치고 평면 안. 옆 칸·기둥에 딱 붙는 자리를 조금 더 좋아함. → 칸 사각형(+aisle) 또는 null
+ */
+export function stallSpotNear(pt, blocks = null, maxDist = 6) {
+  const P = state.plate;
+  if (!P || !pt) return null;
+  const SW = 2.5; const SD = 5.0;
+  const B = blocks || manualBlocks(null);
+  const ov = (a, b) => a.x < b.x + b.w - 0.02 && b.x < a.x + a.w - 0.02 && a.y < b.y + b.d - 0.02 && b.y < a.y + a.d - 0.02;
+  const aisles = (state.aisles || []).filter((a) => a && a.w > 0 && a.d > 0 && Math.min(a.w, a.d) >= 3);
+  let best = null;
+  aisles.forEach((a) => {
+    const alongX = a.w >= a.d;
+    (alongX ? ["s", "n"] : ["w", "e"]).forEach((side) => {
+      const strip = side === "s" ? { x: a.x, y: a.y - SD, w: a.w, d: SD } : side === "n" ? { x: a.x, y: a.y + a.d, w: a.w, d: SD }
+        : side === "w" ? { x: a.x - SD, y: a.y, w: SD, d: a.d } : { x: a.x + a.w, y: a.y, w: SD, d: a.d };
+      if ((alongX ? strip.y : strip.x) < -0.01 || (alongX ? strip.y + strip.d > P.depth + 0.01 : strip.x + strip.w > P.width + 0.01)) return;
+      // 띠 가운데선과 마우스 거리(가로 방향)가 너무 멀면 건너뜀
+      const cross = alongX ? Math.abs(pt.y - (strip.y + SD / 2)) : Math.abs(pt.x - (strip.x + SD / 2));
+      if (cross > maxDist) return;
+      // 칸 앞의 70% 이상만 차로에 닿으면 됨(차로 끝을 조금 넘어가는 칸도 허용 — 엔진 칸도 그렇게 놓임)
+      const lo = (alongX ? strip.x : strip.y) - 0.3 * SW; const hi = (alongX ? strip.x + strip.w : strip.y + strip.d) - 0.7 * SW;
+      if (hi < lo - 1e-6) return;
+      const want = (alongX ? pt.x : pt.y) - SW / 2;
+      const us = new Set();
+      for (let k = -60; k <= 60; k += 1) us.add(Math.round((want + k * 0.1) * 100) / 100);
+      const near = B.filter((b) => b && ov(b, { x: strip.x - SW, y: strip.y - SW, w: strip.w + 2 * SW, d: strip.d + 2 * SW }));
+      const flushU = new Set();
+      near.forEach((b) => {
+        const e1 = Math.round((alongX ? b.x + b.w : b.y + b.d) * 1000) / 1000; const e0 = Math.round(((alongX ? b.x : b.y) - SW) * 1000) / 1000;
+        us.add(e1); us.add(e0); flushU.add(e1); flushU.add(e0);
+      });
+      us.add(Math.round(lo * 1000) / 1000); us.add(Math.round(hi * 1000) / 1000);
+      us.forEach((u) => {
+        if (u < lo - 1e-6 || u > hi + 1e-6) return;
+        const st = alongX ? { x: u, y: strip.y, w: SW, d: SD } : { x: strip.x, y: u, w: SD, d: SW };
+        if (st.x < -0.01 || st.y < -0.01 || st.x + st.w > P.width + 0.01 || st.y + st.d > P.depth + 0.01) return;
+        const dist = Math.hypot(st.x + st.w / 2 - pt.x, st.y + st.d / 2 - pt.y);
+        if (dist > maxDist) return;
+        if (B.some((b) => b && ov(st, b))) return;
+        const score = dist - (flushU.has(u) ? 0.6 : 0);
+        if (!best || score < best.score) best = { score, st: { ...st, type: "general", manual: true, phase: "manual", aisle: { s: "n", n: "s", w: "e", e: "w" }[side], along: alongX ? "x" : "y" } };
+      });
+    });
+  });
+  return best ? best.st : null;
+}
+
+/** (r541) 칸 하나 넣기(stallSpotNear가 준 자리) */
+export function addOneStall(st) {
+  if (!st) return null;
+  const r3 = (v) => Math.round(v * 1000) / 1000;
+  const add = { ...st, x: r3(st.x), y: r3(st.y) };
+  state.addedStalls = (state.addedStalls || []).concat([add]);
+  state.allStalls = (state.allStalls || state.stalls || []).concat([add]);
+  const rm = new Set(state.removedStalls || []);
+  state.stalls = state.allStalls.filter((q) => !rm.has(stallKey(q)));
+  emit();
+  return add;
+}
+
+/** (r541) 고른 칸들 지우기: 손으로 넣은 칸은 목록에서 빼고, 자동 칸은 숨김(다시 배치해도 안 나옴) */
+export function deleteStalls(list) {
+  const all = state.allStalls || state.stalls || [];
+  const group = (list || []).filter((q) => all.includes(q));
+  if (!group.length) return 0;
+  const gset = new Set(group);
+  const man = group.filter((q) => q.manual);
+  state.addedStalls = (state.addedStalls || []).filter((m) => !man.some((q) => Math.abs(m.x - q.x) < 0.01 && Math.abs(m.y - q.y) < 0.01));
+  state.hiddenStalls = (state.hiddenStalls || []).concat(group.filter((q) => !q.manual).map((q) => stallKey(q)));
+  state.allStalls = all.filter((q) => !gset.has(q));
+  const rm = new Set(state.removedStalls || []);
+  state.stalls = state.allStalls.filter((q) => !rm.has(stallKey(q)));
+  restoreLostColumns();
+  emit();
+  return group.length;
+}
+
 /** (2026-11-30) 결과 단계 수동 수정: 칸을 빼거나(칸 위 Shift+클릭) 뺀 칸을 되살림(빈 자리 Shift+클릭) */
 export function toggleStallAt(pt) {
   const all = state.allStalls || state.stalls || [];
   const inside = (st) => pt.x >= st.x && pt.x <= st.x + st.w && pt.y >= st.y && pt.y <= st.y + st.d;
   const hitSt = all.find(inside);
   if (!hitSt) return null;
+  // (r534) 손으로 넣은 칸은 Shift+클릭하면 아예 지움
+  if (hitSt.manual) {
+    state.addedStalls = (state.addedStalls || []).filter((m) => !(Math.abs(m.x - hitSt.x) < 0.01 && Math.abs(m.y - hitSt.y) < 0.01));
+    state.allStalls = all.filter((st) => st !== hitSt);
+    const rm0 = new Set(state.removedStalls || []);
+    state.stalls = state.allStalls.filter((st) => !rm0.has(stallKey(st)));
+    restoreLostColumns();
+    emit();
+    return "deleted";
+  }
   const key = stallKey(hitSt);
   const list = (state.removedStalls || []).slice();
   const i = list.indexOf(key);
@@ -2404,6 +2827,7 @@ export function toggleStallAt(pt) {
   state.removedStalls = list;
   const rm = new Set(list);
   state.stalls = all.filter((st) => !rm.has(stallKey(st)));
+  restoreLostColumns();
   emit();
   return i >= 0 ? "restored" : "removed";
 }

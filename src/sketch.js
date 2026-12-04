@@ -7,8 +7,8 @@
 // - 그린 뒤에는 꼭짓점을 끌어서 고칠 수 있음
 // 좌표: m, 동 +x, 북 +y. 대지가 있으면 대지 조회 지점 기준, 없으면 임의 원점.
 // 화면: 대지 주소를 조회했으면 지도 위에(api = context.mapDrawApi()), 아니면 격자 도면판에 그린다.
-import { localizer, outerRings } from "./zoning.js?v=529";
-import { outlineProblem as baseProblem, polygonArea } from "./outline.js?v=529";
+import { localizer, outerRings } from "./zoning.js?v=550";
+import { outlineProblem as baseProblem, polygonArea } from "./outline.js?v=550";
 // 외부 검사(예: 변 6m 이상)를 더할 수 있음 — openSketch({ validate })
 const outlineProblem = (pts) => baseProblem(pts) || (S.validate ? S.validate(pts) || "" : "");
 
@@ -338,7 +338,7 @@ function status() {
   const last = S.pts[S.pts.length - 1];
   let t;
   if (S.mode === "rect") {
-    t = !S.rectA ? "직사각형: 첫 모서리를 클릭하세요 (또는 x,y Enter)"
+    t = !S.rectA ? "직사각형: 첫 모서리를 클릭하면 바로 사각형이 따라와요 — 맞은편 모서리를 클릭 (또는 x,y Enter · 다각형으로 그리려면 □ 버튼 다시)"
       : S.rectW != null ? `직사각형: 가로 ${S.rectW}m — 세로(m)를 입력하고 Enter (마우스가 있는 쪽으로)`
         : "직사각형: 가로(m) 입력 Enter → 세로(m) 입력 Enter, 또는 맞은편 모서리 클릭 / @가로,세로";
   } else if (S.closed && S.mode === "ramp") {
@@ -608,8 +608,9 @@ function bind() {
   $("sketch-ortho").addEventListener("click", () => { S.ortho = !S.ortho; render(); });
   $("sketch-undo").addEventListener("click", undo);
   $("sketch-close-poly").addEventListener("click", close);
-  $("sketch-rect").addEventListener("click", startRect);
-  $("sketch-clear").addEventListener("click", () => { S.pts = []; S.closed = false; S.mode = "draw"; S.ramp = null; render(); });
+  // (r547) 직사각형 버튼: 직사각형 중(첫 점 전)에 다시 누르면 점 이어 그리기(다각형)로
+  $("sketch-rect").addEventListener("click", () => { if (S.mode === "rect" && !S.rectA && !S.pts.length) { S.mode = "draw"; render(); } else startRect(); });
+  $("sketch-clear").addEventListener("click", () => { S.pts = []; S.closed = false; S.ramp = null; S.mode = "rect"; S.rectA = null; S.rectW = null; render(); });
   $("sketch-ramp-dir")?.addEventListener("click", rotateRampDir);
   $("sketch-ramp")?.addEventListener("click", () => { if (!S.closed) return; S.mode = S.mode === "ramp" ? "draw" : "ramp"; S.hover = null; render(); });
   $("sketch-fit").addEventListener("click", () => { fit(S.pts.concat(S.site.flat())); render(); });
@@ -676,6 +677,8 @@ export function openSketch({ site = null, center = null, start = null, onDone, v
       else S.ramp = { dir: DIR_OF_EDGE[r.edge], p: r.edge === "s" ? [b.x0 + r.t, b.y0 + off] : r.edge === "n" ? [b.x0 + r.t, b.y1 - off] : r.edge === "w" ? [b.x0 + off, b.y0 + r.t] : [b.x1 - off, b.y0 + r.t] };
     }
   }
+  // (r547) 처음(빈 외곽)엔 바로 직사각형: 첫 클릭 = 한 모서리, 마우스 따라 사각형, 두 번째 클릭 = 맞은편 모서리
+  if (!S.pts.length) { S.mode = "rect"; S.rectA = null; S.rectW = null; }
   document.body.classList.add("sketch-open");
   $("sketch-view").hidden = false;
   $("sketch-view").classList.toggle("on-map", !!api);

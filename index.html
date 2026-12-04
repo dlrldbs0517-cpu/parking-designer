@@ -6,7 +6,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>주차장 설계</title>
-    <link rel="stylesheet" href="styles.css?v=529" />
+    <link rel="stylesheet" href="styles.css?v=550" />
     <script type="importmap">
       {
         "imports": {
@@ -49,6 +49,11 @@
         <div id="compare-dock" hidden></div>
         <canvas id="plan"></canvas>
         <div id="plan-alert" class="plan-alert" hidden></div>
+        <button id="stall-draw" type="button" class="grid-lines-btn stall-draw-btn" hidden title="켜면 밑에 «추가»·«삭제» 버튼이 나와요 · 빈 곳을 끌면 칸 여러 개 넣기 · 칸을 잡고 끌면 옮기기 · Ctrl+클릭(또는 Ctrl+끌기)으로 여러 칸 고르기">칸 편집<small>넣기 · 옮기기</small></button>
+        <div id="stall-edit-row" class="stall-edit-row" hidden>
+          <button id="stall-add" type="button" title="켜고 평면을 클릭하면 그 근처 차로 옆 빈자리에 일반 주차칸(2.5×5m)이 하나씩 들어가요. Esc로 끝">추가</button>
+          <button id="stall-del" type="button" title="고른 칸(클릭 · Ctrl+클릭 · Ctrl+끌기)을 지워요. Delete 키도 돼요" disabled>삭제</button>
+        </div>
         <button id="grid-lines" type="button" class="grid-lines-btn" hidden title="기둥 중심을 이은 선 — 선을 끌어 한 줄씩 옮길 수 있어요(배치에 닿지 않는 범위)">기둥선<small>한 줄씩 끌기</small></button>
         <div id="ramp-view-dock" class="choice ramp-dock" data-for="ramp-view" role="tablist" aria-label="램프 선택" hidden>
           <button type="button" data-value="entry" class="on">출입 램프<small>지상→B1</small></button>
@@ -111,7 +116,7 @@
         <div id="sketch-busy" class="sketch-busy" hidden><div><i class="sk-spin"></i>적용 중…</div></div>
         <svg id="sketch-svg" class="sketch-svg" preserveAspectRatio="xMidYMid meet"></svg>
         <div class="sketch-cmdline"><span>명령:</span><input id="sketch-cmd" autocomplete="off" spellcheck="false" placeholder="길이 / @dx,dy / @길이<각도 / x,y / C 닫기 / U 되돌리기 / REC 직사각형 — Enter" /></div>
-        <p class="hint">클릭 = 점 · 휠 = 확대 · 드래그 = 이동 · 더블클릭 = 전체 보기 · 오른쪽 클릭 = 닫기 · 끝점(■)·대지 꼭짓점에 붙음 · 주황 선 = 대지 경계 · 닫은 뒤 ■를 끌어 고치기</p>
+        <p class="hint">클릭 = 직사각형 모서리(□ 버튼 다시 누르면 점 찍기) · 휠 = 확대 · 드래그 = 이동 · 더블클릭 = 전체 보기 · 오른쪽 클릭 = 닫기 · 끝점(■)·대지 꼭짓점에 붙음 · 주황 선 = 대지 경계 · 닫은 뒤 ■를 끌어 고치기</p>
       </div>
     </main>
 
@@ -566,10 +571,6 @@
               <button type="button" id="close-ramp-dialog">확인</button>
             </div>
           </dialog>
-          <div class="split" id="door-mode-row">
-            <button id="place-split" type="button" class="ghost">분리 출입구</button>
-            <button id="place-overlap" type="button" class="ghost">램프 일체형</button>
-          </div>
           <button id="remove-selected" type="button" class="ghost">선택 삭제</button>
           <ul id="opening-list" class="picks"></ul>
         </fieldset>
@@ -874,7 +875,7 @@
         <button type="button" id="wizard-next" class="primary">다음</button>
       </nav>
       <select id="circulation" hidden><option value="ccw" selected>반시계</option></select>
-      <p class="note"><span class="hint">버전 2026-11-27 · r529</span></p>
+      <p class="note"><span class="hint">버전 2026-11-27 · r550</span></p>
     </aside>
     </div>
 
@@ -887,7 +888,7 @@
     <button id="plan-expand-hit" type="button" hidden>expand</button>
     <button id="collapse-plan" type="button" hidden>접기</button>
 
-    <script type="module" src="src/main.js?v=529"></script>
+    <script type="module" src="src/main.js?v=550"></script>
     <div id="busy" class="busy" hidden role="status" aria-live="polite">
       <div class="busy-box"><span class="spinner"></span><span id="busy-text">평면 만드는 중…</span><button type="button" id="busy-cancel" class="ghost tiny" hidden>취소</button></div>
     </div>

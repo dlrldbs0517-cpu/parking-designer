@@ -1387,3 +1387,16 @@ body[data-wizard="5"] #plan { cursor: none; }
 /* (r525) 층간 U자 다시 찍기 */
 #lower-u-place { margin-top: 6px; width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: #fff; font-weight: 600; cursor: pointer; }
 #lower-u-place[hidden] { display: none; }
+
+/* (r534) 결과 평면: 끌어서 칸 넣기 버튼(기둥선 버튼 아래) */
+.stall-draw-btn { top: calc(50% - 72px - 68px); }   /* (r536) 기둥선 버튼 위 — 아래는 B1·B2 버튼에 가려졌음 */
+.stall-draw-btn.on { background: #1f7a3e; border-color: #1f7a3e; color: #fff; }
+
+/* (r541) 칸 편집 켜면: 칸 편집 버튼을 조금 올리고 그 밑에 추가·삭제 버튼 */
+.stall-draw-btn.on { top: calc(50% - 72px - 68px - 40px); }
+.stall-edit-row { position: absolute; right: 18px; top: calc(50% - 72px - 68px - 36px); z-index: 4; width: 104px; display: flex; gap: 4px; }
+.stall-edit-row[hidden] { display: none; }
+.stall-edit-row button { flex: 1; padding: 6px 0; border-radius: 9px; font-size: 13px; font-weight: 600; background: #fff; border: 1px solid var(--line); box-shadow: var(--shadow); cursor: pointer; }
+.stall-edit-row #stall-add.on { background: #1f7a3e; border-color: #1f7a3e; color: #fff; }
+.stall-edit-row #stall-del { color: #b42318; }
+.stall-edit-row #stall-del:disabled { opacity: .45; cursor: default; }

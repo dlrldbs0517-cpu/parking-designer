@@ -4,11 +4,11 @@ import {
   CLEAR_HEIGHT, CURB_H, CURB_W, FLOOR_H, LINE_W, WALL_T,
   coreInterior, coreInteriorOf, pickCoreDoorSide, rampFootprint, rampShape, rampsForLevel,
   siteMarginsOf, stairCoreInterior,
-} from "./layout.js?v=529";
-import { analyzeOnPlate, rampMesh, slopePlan } from "./rampModules.js?v=529";
-import { rampPathH } from "./rampCut.js?v=529";
-import { isLegacyEquivalent, state, subscribe, summary } from "./state.js?v=529";
-import { chargerRect } from "./stallMarks.js?v=529";
+} from "./layout.js?v=550";
+import { analyzeOnPlate, rampMesh, slopePlan } from "./rampModules.js?v=550";
+import { rampPathH } from "./rampCut.js?v=550";
+import { isLegacyEquivalent, state, subscribe, summary } from "./state.js?v=550";
+import { chargerRect } from "./stallMarks.js?v=550";
 
 const DRAW_CAP = 12;
 let renderer;
@@ -208,7 +208,7 @@ function rebuild(sun) {
     building.add(floor);
     host = floor;
     try {
-      addSlab(plate, base, concrete);
+      addSlab(plate, base, concrete, level, floors);
       addAisles(base, aisleMat);
       addStallPads(base, stallMats);
       host.add(stallLines(base, lineMat));
@@ -337,7 +337,7 @@ function standard(color, roughness, map) {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness: 0.02, map: map || null });
 }
 
-function addSlab(plate, base, material) {
+function addSlab(plate, base, material, level = 0, floors = 1) {
   const shape = new THREE.Shape();
   let poly = (plate.polygon && plate.polygon.length >= 3)
     ? plate.polygon
@@ -350,7 +350,14 @@ function addSlab(plate, base, material) {
   }
   poly.forEach((p, i) => (i ? shape.lineTo(p.x, p.y) : shape.moveTo(p.x, p.y)));
   shape.closePath();
-  rampHoles(plate).forEach((hole) => {
+  // (r549) 이 층 바닥 구멍 = 이 층에서 아래층으로 내려가는 램프 자리(층마다 다름). 맨 아래층은 구멍 없음.
+  //   전에는 모든 층에 지상→B1 램프 자리만 뚫어서, 외부 출입 + 평면 안 층간 직선 램프면 층간 램프 자리가 안 뚫렸음.
+  let below = [];
+  try {
+    const mode = state.lowerRampMode || (plate && plate.lowerRampMode) || "alternate";
+    if (level + 1 < floors) below = rampsForLevel(state.ramps, plate, level + 1, mode, state.lowerRampOverrides);
+  } catch (e) { below = []; }
+  rampHoles(plate, below).forEach((hole) => {
     const path = new THREE.Path();
     path.moveTo(hole.x, hole.y);
     path.lineTo(hole.x, hole.y + hole.d);
@@ -385,9 +392,11 @@ function useChain3D(ramp, plate) {
   let pcs = null; try { pcs = rampShape(ramp, plate).pieces; } catch (e) { pcs = null; }
   return !(pcs && pcs.length);
 }
-function rampHoles(plate) {
+function rampHoles(plate, ramps = state.ramps) {
   const holes = [];
-  state.ramps.forEach((ramp) => {
+  (ramps || []).forEach((ramp) => {
+    // 바깥(이격 띠)에서 도는 U자·180°·나선은 바닥을 안 뚫음(벽에서 수평으로 들어옴)
+    if (ramp.placement === "external" && ["outer9090", "outer180", "spiral"].includes(ramp.form)) return;
     if (useChain3D(ramp, plate)) {
       const legal = Number(plate.legalStalls) || 0;
       const site = analyzeOnPlate(ramp, plate, { legalStalls: legal, blocks: plate.blockRects || [] });
@@ -891,6 +900,15 @@ function rampWallCuts(plate, level, floors) {
         if (z < 1.2 && z + 2.1 > 0) add(edge, along, width);
       });
     }
+    // (r548) 외부 U자·180° 층간 램프처럼 끝이 벽선 위에 딱 걸친 경우(안→밖으로 넘는 선분이 없음): 끝점이 벽에서 0.8m 안이고 이 층 높이면 그 자리 뚫기
+    [path[0], path[path.length - 1]].forEach((p) => {
+      if (!p) return;
+      const z = rel(p.h, Hr);
+      if (!(z < 1.2 && z + 2.1 > 0)) return;
+      [["s", Math.abs(p.y), p.x, W], ["n", Math.abs(p.y - D), p.x, W], ["w", Math.abs(p.x), p.y, D], ["e", Math.abs(p.x - W), p.y, D]].forEach(([edge, dist, along, len]) => {
+        if (dist <= 0.8 && along > -0.5 && along < len + 0.5 && !cuts[edge].some((c) => along >= c.start && along <= c.end)) add(edge, along, width);
+      });
+    });
   };
   try {
     rampsForLevel(state.ramps, plate, level, mode, state.lowerRampOverrides).forEach((r) => scan(r, (h, H) => H - h));
