@@ -1,5 +1,5 @@
-import { calculateDemand, emptyDemand } from "./demand.js?v=550";
-import { stallRuleTargets } from "./stallTypes.js?v=550";
+import { calculateDemand, emptyDemand } from "./demand.js?v=554";
+import { stallRuleTargets } from "./stallTypes.js?v=554";
 import {
   extendedRequired,
   STALL_W_EXTENDED,
@@ -33,7 +33,7 @@ import {
   coreGridLines,
   fixedGridVariants,
   towerTransferNotes,
-} from "./layout.js?v=550";
+} from "./layout.js?v=554";
 import {
   addModule as chainAddModule,
   applyPlateMeta,
@@ -48,7 +48,7 @@ import {
   analyzeOnPlate,
   buildChain,
   buildChain as buildRampChain,
-} from "./rampModules.js?v=550";
+} from "./rampModules.js?v=554";
 import {
   normalizePolygon,
   outsideBlockRects,
@@ -57,7 +57,7 @@ import {
   polygonFromPlate,
   rectPolygon,
   validatePolygon,
-} from "./polygon.js?v=550";
+} from "./polygon.js?v=554";
 
 export const state = {
   step: 1,

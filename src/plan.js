@@ -1,21 +1,21 @@
 const stairsOf = (it) => (it ? (it.stairs || (it.stair ? [it.stair] : [])) : []);
-import { chargerRect, boltPoints } from "./stallMarks.js?v=550";
+import { chargerRect, boltPoints } from "./stallMarks.js?v=554";
 import {
   coreInterior, edgePoint, pickCoreDoorSide, pickEdge, rampFootprint, rampShape,
   rampsForLevel, siteMarginsOf, stairCoreInterior, coreInteriorOf, rampOutsidePlate, coreGridLines, rampKeepOut,
-} from "./layout.js?v=550";
+} from "./layout.js?v=554";
 import {
   analyzeOnPlate, buildChain, slopePlan, usesModuleLayout,
-} from "./rampModules.js?v=550";
+} from "./rampModules.js?v=554";
 import {
   polygonFromPlate, snapPoint, edgeLengths, polygonArea,
-} from "./polygon.js?v=550";
+} from "./polygon.js?v=554";
 import {
   emit, moveLowerRamp, moveOpening, moveRamp, moveRampFree, placeOpening, placeRamp, shiftRampKeepLayout, setRampStartExact, addStallsInRect, moveStallTo, moveStallsBy, stallSpotCheck, stallBlocks, stallSpotNear, addOneStall, deleteStalls, resizeCoreResult,
   selectCore, selectItem, setParkPolygon, state, subscribe, summary, updateCore,
   toggleStallAt, addGridLineMove,
-} from "./state.js?v=550";
-import { floorRampSymbols } from "./rampCut.js?v=550";
+} from "./state.js?v=554";
+import { floorRampSymbols } from "./rampCut.js?v=554";
 
 const camera = { x: 0, y: 0, scale: 12 };
 globalThis.__planCam = camera;   // 시험용(화면↔좌표 변환)
@@ -163,7 +163,8 @@ export function mountPlan(canvas) {
     const plate = state.plate;
     const poly = polygonFromPlate(plate);
     // (2026-12-01) 램프 단계: 대지 지도를 바닥에 깔아 도로 쪽을 보며 램프를 찍게
-    const mapOn = drawSiteMap(ctx, plate);
+    // (r553) 램프 단계 지도 뺌 — 사각형(주차장 외곽)만
+    const mapOn = false;
     ctx.fillStyle = mapOn ? "rgba(251, 250, 247, 0.82)" : "#fbfaf7";
     ctx.beginPath();
     poly.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));

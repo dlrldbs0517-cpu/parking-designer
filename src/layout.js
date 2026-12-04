@@ -1,4 +1,4 @@
-import { assignStallTypes, tallyStallTypes, stallRuleTargets, trimExtendedTo } from "./stallTypes.js?v=550";
+import { assignStallTypes, tallyStallTypes, stallRuleTargets, trimExtendedTo } from "./stallTypes.js?v=554";
 import {
   externalBend9090Shape,
   externalCurve90Shape,
@@ -8,14 +8,14 @@ import {
   rampFormOf,
   rampsForLevel,
   spiralRampShape,
-} from "./rampForms.js?v=550";
-import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=550";
+} from "./rampForms.js?v=554";
+import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=554";
 import {
   analyzeOnPlate,
   slopePlan,
   usesModuleLayout,
   buildChain,
-} from "./rampModules.js?v=550";
+} from "./rampModules.js?v=554";
 import {
   polygonFromPlate,
   rectPolygon,
@@ -24,7 +24,7 @@ import {
   isRectangularPlate,
   insetPolygon,
   pointInPolygon,
-} from "./polygon.js?v=550";
+} from "./polygon.js?v=554";
 
 export {
   lowerFloorRamp,
@@ -34,8 +34,8 @@ export {
   spiralRampShape,
   externalBend9090Shape,
   externalUTurn180Shape,
-} from "./rampForms.js?v=550";
-export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=550";
+} from "./rampForms.js?v=554";
+export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=554";
 
 /** 모듈 사슬 램프의 평면 분석(legacy 동등이면 null). */
 function moduleSiteOf(ramp, plate, blocks = []) {
@@ -8109,6 +8109,8 @@ function gridFirstLayout(input, opt) {
   let aislesNoSpur = null;
   if (!globalThis.__noSpurTrim) {
     // (r546) 차로끼리 0.6m 미만 틈(흰 줄로 보임)은 approach 구역을 늘려 메움 — 칸·기둥과 안 겹칠 때만
+    // (r554) 칸 하나(폭 2.5m)도 못 들어가는 틈은 흰 조각으로 남기지 말고 메움(칸·기둥 없을 때만 — 대수 영향 없음)
+    const GAPF = 2.4;
     aisles = aisles.map((a) => {
       if (a.role !== "approach") return a;
       let na = a;
@@ -8119,12 +8121,12 @@ function gridFirstLayout(input, opt) {
         let cand = null;
         if (ovY > 3) {
           const gR = b.x - (na.x + na.w); const gL = na.x - (b.x + b.w);
-          if (gR > 0.005 && gR < 0.6) cand = { ...na, w: round3(na.w + gR) };
-          else if (gL > 0.005 && gL < 0.6) cand = { ...na, x: round3(b.x + b.w), w: round3(na.w + gL) };
+          if (gR > 0.005 && gR < GAPF) cand = { ...na, w: round3(na.w + gR) };
+          else if (gL > 0.005 && gL < GAPF) cand = { ...na, x: round3(b.x + b.w), w: round3(na.w + gL) };
         } else if (ovX > 3) {
           const gU = b.y - (na.y + na.d); const gD = na.y - (b.y + b.d);
-          if (gU > 0.005 && gU < 0.6) cand = { ...na, d: round3(na.d + gU) };
-          else if (gD > 0.005 && gD < 0.6) cand = { ...na, y: round3(b.y + b.d), d: round3(na.d + gD) };
+          if (gU > 0.005 && gU < GAPF) cand = { ...na, d: round3(na.d + gU) };
+          else if (gD > 0.005 && gD < GAPF) cand = { ...na, y: round3(b.y + b.d), d: round3(na.d + gD) };
         }
         if (cand && !stalls.some((st) => overlapArea(st, cand) > 0.01) && !columns.some((c) => overlapArea(c, cand) > 0.001)) na = cand;
         // 맞닿은 길이가 차로 폭보다 짧으면(옆 차로와 위아래로 조금 어긋남) approach 구역을 옆 차로 폭까지 늘려 제대로 이어지게

@@ -6,7 +6,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>주차장 설계</title>
-    <link rel="stylesheet" href="styles.css?v=550" />
+    <link rel="stylesheet" href="styles.css?v=554" />
     <script type="importmap">
       {
         "imports": {
@@ -483,7 +483,7 @@
               <option value="outer9090">U자형 (90°·직선·90°)</option>
             </select>
             <button type="button" id="lower-u-place" class="ghost-btn" hidden>U자 다시 찍기 (시작점 → 방향)</button>
-            <p class="hint">층간 직선 램프는 주차장 안, U자형은 주차장 밖(이격 띠)에서 돌고 두 끝이 외곽선에 딱 맞닿아요. U자는 벽 위 시작점을 클릭하고, 마우스를 한쪽으로 움직여 도는 방향을 고른 뒤 한 번 더 클릭해요.</p>
+            <p class="hint">층간 램프는 U자형으로, 주차장 밖(이격 띠)에서 돌고 두 끝이 외곽선에 딱 맞닿아요. U자는 벽 위 시작점을 클릭하고, 마우스를 한쪽으로 움직여 도는 방향을 고른 뒤 한 번 더 클릭해요.</p>
           </div>
           <div class="field" hidden>
             <span class="field-label">층간 위치 <span class="info" tabindex="0" title="층간 램프는 출입 램프 바로 아래(같은 자리)로 이어서 내려갑니다.">ⓘ</span></span>
@@ -875,7 +875,7 @@
         <button type="button" id="wizard-next" class="primary">다음</button>
       </nav>
       <select id="circulation" hidden><option value="ccw" selected>반시계</option></select>
-      <p class="note"><span class="hint">버전 2026-11-27 · r550</span></p>
+      <p class="note"><span class="hint">버전 2026-11-27 · r554</span></p>
     </aside>
     </div>
 
@@ -888,7 +888,7 @@
     <button id="plan-expand-hit" type="button" hidden>expand</button>
     <button id="collapse-plan" type="button" hidden>접기</button>
 
-    <script type="module" src="src/main.js?v=550"></script>
+    <script type="module" src="src/main.js?v=554"></script>
     <div id="busy" class="busy" hidden role="status" aria-live="polite">
       <div class="busy-box"><span class="spinner"></span><span id="busy-text">평면 만드는 중…</span><button type="button" id="busy-cancel" class="ghost tiny" hidden>취소</button></div>
     </div>
