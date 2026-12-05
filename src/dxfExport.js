@@ -61,6 +61,14 @@ export function dxfText(str) {
   return out;
 }
 
+// (r560) 그린 것 전체 범위 — 파일을 열면 이 범위가 화면에 꽉 차게(VPORT·EXTMIN/EXTMAX)
+let BB = null;
+function bbAdd(x, y) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  if (!BB) BB = { x0: x, y0: y, x1: x, y1: y };
+  else { BB.x0 = Math.min(BB.x0, x); BB.y0 = Math.min(BB.y0, y); BB.x1 = Math.max(BB.x1, x); BB.y1 = Math.max(BB.y1, y); }
+}
+
 function pair(code, value) {
   return `${code}\n${value}\n`;
 }
@@ -75,17 +83,21 @@ function lwpoly(layer, pts, closed = true, scale = 1) {
     + pair(90, verts.length) + pair(70, closed ? 1 : 0);
   verts.forEach((p) => {
     s += pair(10, r3(p.x * scale)) + pair(20, r3(p.y * scale));
+    bbAdd(p.x * scale, p.y * scale);
   });
   return s;
 }
 
 function line(layer, x1, y1, x2, y2, scale = 1) {
+  bbAdd(x1 * scale, y1 * scale); bbAdd(x2 * scale, y2 * scale);
   return pair(0, "LINE") + pair(8, layer) + pair(62, layerColor(layer))
     + pair(10, r3(x1 * scale)) + pair(20, r3(y1 * scale))
     + pair(11, r3(x2 * scale)) + pair(21, r3(y2 * scale));
 }
 
 function text(layer, x, y, h, str, scale = 1, align = 0) {
+  bbAdd(x * scale, y * scale);
+  if (!align) bbAdd((x + h * 0.9 * [...String(str ?? "")].length) * scale, (y + h) * scale);
   let s = pair(0, "TEXT") + pair(8, layer) + pair(62, layerColor(layer))
     + pair(10, r3(x * scale)) + pair(20, r3(y * scale))
     + pair(40, r3(h * scale))
@@ -96,9 +108,51 @@ function text(layer, x, y, h, str, scale = 1, align = 0) {
   return s;
 }
 
-/** 기둥 등은 닫힌 폴리라인만 쓴다(HATCH는 일부 CAD에서 로드 실패). */
+/** 기둥 등: 테두리 + 2D SOLID로 채움(HATCH는 일부 CAD에서 로드 실패 — SOLID는 R12부터 있는 단순 개체). */
 function filledRect(layer, r, scale) {
-  return lwpoly(layer, rectPts(r), true, scale);
+  const P = (x, y) => [r3(x * scale), r3(y * scale)];
+  const [a, b, c, d] = [P(r.x, r.y), P(r.x + r.w, r.y), P(r.x, r.y + r.d), P(r.x + r.w, r.y + r.d)];
+  // SOLID 꼭짓점 순서: 1-2-3-4가 «Z»자(1·2 아래, 3·4 위)
+  const solid = pair(0, "SOLID") + pair(8, layer) + pair(62, layerColor(layer))
+    + pair(10, a[0]) + pair(20, a[1]) + pair(11, b[0]) + pair(21, b[1])
+    + pair(12, c[0]) + pair(22, c[1]) + pair(13, d[0]) + pair(23, d[1]);
+  return lwpoly(layer, rectPts(r), true, scale) + solid;
+}
+
+/** (r560) 겹치는 직사각형(차로 조각들)을 합친 바깥선 — 차로 안에 조각 경계선이 그어지지 않게 */
+function unionOutlines(rects) {
+  const rs = (rects || []).filter((r) => r && r.w > 1e-3 && r.d > 1e-3);
+  if (!rs.length) return [];
+  const q = (v) => Math.round(v * 1000) / 1000;
+  const xs = [...new Set(rs.flatMap((r) => [q(r.x), q(r.x + r.w)]))].sort((a, b) => a - b);
+  const ys = [...new Set(rs.flatMap((r) => [q(r.y), q(r.y + r.d)]))].sort((a, b) => a - b);
+  const nx = xs.length - 1; const ny = ys.length - 1;
+  const fill = new Uint8Array(Math.max(0, nx * ny));
+  rs.forEach((r) => {
+    const i0 = xs.indexOf(q(r.x)); const i1 = xs.indexOf(q(r.x + r.w));
+    const j0 = ys.indexOf(q(r.y)); const j1 = ys.indexOf(q(r.y + r.d));
+    for (let i = i0; i < i1; i += 1) for (let j = j0; j < j1; j += 1) fill[i * ny + j] = 1;
+  });
+  const on = (i, j) => i >= 0 && j >= 0 && i < nx && j < ny && fill[i * ny + j] === 1;
+  const segs = [];
+  // 세로 경계: 칸 (i-1,j)와 (i,j)가 다르면 x=xs[i]에 선
+  for (let i = 0; i <= nx; i += 1) {
+    let start = null;
+    for (let j = 0; j <= ny; j += 1) {
+      const edge = j < ny && on(i - 1, j) !== on(i, j);
+      if (edge && start == null) start = j;
+      if (!edge && start != null) { segs.push([xs[i], ys[start], xs[i], ys[j]]); start = null; }
+    }
+  }
+  for (let j = 0; j <= ny; j += 1) {
+    let start = null;
+    for (let i = 0; i <= nx; i += 1) {
+      const edge = i < nx && on(i, j - 1) !== on(i, j);
+      if (edge && start == null) start = i;
+      if (!edge && start != null) { segs.push([xs[start], ys[j], xs[i], ys[j]]); start = null; }
+    }
+  }
+  return segs;
 }
 
 function rectPts(r) {
@@ -146,8 +200,14 @@ function dimSimple(layer, x1, y1, x2, y2, label, scale, textH = 0.5) {
     + text(layer, (x1 + x2) / 2, (y1 + y2) / 2 + 0.3, textH, label, scale, 1);
 }
 
-function dxfHeader(unit) {
+function dxfHeader(unit, ext) {
+  const e = ext || { x0: 0, y0: 0, x1: 100, y1: 100 };
   return pair(0, "SECTION") + pair(2, "HEADER")
+    // (r560) 그림 범위 — 없으면 CAD가 원점 근처 100단위(=10cm)만 보여 줘서 «빈 도면»처럼 보였음
+    + pair(9, "$EXTMIN") + pair(10, r3(e.x0)) + pair(20, r3(e.y0)) + pair(30, 0)
+    + pair(9, "$EXTMAX") + pair(10, r3(e.x1)) + pair(20, r3(e.y1)) + pair(30, 0)
+    + pair(9, "$LIMMIN") + pair(10, r3(e.x0)) + pair(20, r3(e.y0))
+    + pair(9, "$LIMMAX") + pair(10, r3(e.x1)) + pair(20, r3(e.y1))
     + pair(9, "$ACADVER") + pair(1, "AC1015")
     + pair(9, "$DWGCODEPAGE") + pair(3, "ANSI_949")
     + pair(9, "$INSUNITS") + pair(70, unit === "mm" ? 4 : 6)
@@ -157,9 +217,20 @@ function dxfHeader(unit) {
     + pair(0, "ENDSEC");
 }
 
-function dxfTables() {
+function dxfTables(ext) {
+  const e = ext || { x0: 0, y0: 0, x1: 100, y1: 100 };
+  const w = Math.max(1, e.x1 - e.x0); const h = Math.max(1, e.y1 - e.y0);
+  const aspect = 1.6;   // 보통 화면 가로:세로
+  const viewH = Math.max(h, w / aspect) * 1.08;   // 둘레 4% 여유
   let s = pair(0, "SECTION") + pair(2, "TABLES");
-  s += pair(0, "TABLE") + pair(2, "VPORT") + pair(70, 0) + pair(0, "ENDTAB");
+  // (r560) *ACTIVE 뷰포트: 열면 도면 전체가 화면에 들어오게(가운데·높이)
+  s += pair(0, "TABLE") + pair(2, "VPORT") + pair(70, 1)
+    + pair(0, "VPORT") + pair(2, "*ACTIVE") + pair(70, 0)
+    + pair(10, 0) + pair(20, 0) + pair(11, 1) + pair(21, 1)
+    + pair(12, r3(e.x0 + w / 2)) + pair(22, r3(e.y0 + h / 2))
+    + pair(16, 0) + pair(26, 0) + pair(36, 1) + pair(17, 0) + pair(27, 0) + pair(37, 0)
+    + pair(40, r3(viewH)) + pair(41, aspect) + pair(42, 50)
+    + pair(0, "ENDTAB");
   s += pair(0, "TABLE") + pair(2, "LTYPE") + pair(70, 2);
   s += pair(0, "LTYPE") + pair(2, "CONTINUOUS") + pair(70, 0) + pair(3, "Solid line") + pair(72, 65) + pair(73, 0) + pair(40, 0);
   s += pair(0, "LTYPE") + pair(2, "DASHED") + pair(70, 0) + pair(3, "Dashed") + pair(72, 65) + pair(73, 2) + pair(40, 0.75)
@@ -196,10 +267,13 @@ export function buildDxf(state, info = {}, opts = {}) {
   const plate = state.plate;
   if (!plate) throw new Error("평면이 없습니다.");
   const poly = polygonFromPlate(plate);
-  const gap = Math.max(plate.width, plate.depth) * 0.25 + 8;
+  // (r560) 층 사이 간격: 대지 이격선(점선)끼리 겹치지 않게 이격 폭만큼 더 띄움
+  const m0 = siteMarginsOf({ ...plate, siteMargin: plate.siteMargin != null ? plate.siteMargin : state.siteMargin, siteMargins: plate.siteMargins || state.siteMargins });
+  const gap = Math.max(Math.max(plate.width, plate.depth) * 0.25 + 8, (m0.e || 0) + (m0.w || 0) + 10);
 
   let entities = "";
   let stallCount = 0;
+  BB = null;
 
   floors.forEach((fi, idx) => {
     const ox = idx * (plate.width + gap);
@@ -215,8 +289,9 @@ export function buildDxf(state, info = {}, opts = {}) {
     });
     entities += lwpoly("PD-SETBACK", expandOutwardManual(poly, m).map(shift), true, scale);
 
-    (state.aisles || []).forEach((a) => {
-      entities += lwpoly("PD-AISLE", rectPts(shiftR(a)), true, scale);
+    // (r560) 차로 조각을 합친 바깥선만(조각끼리 겹친 경계선은 안 그림)
+    unionOutlines(state.aisles || []).forEach(([x1, y1, x2, y2]) => {
+      entities += line("PD-AISLE", x1 + ox, y1, x2 + ox, y2, scale);
     });
 
     (state.drives || []).forEach((d) => {
@@ -291,7 +366,8 @@ export function buildDxf(state, info = {}, opts = {}) {
       `법정 대수: ${info.required ?? plate.legalStalls ?? 0}대`,
       `날짜: ${info.checkedOn || new Date().toISOString().slice(0, 10)}`,
       `버전: ${opts.version || "r281"} · 단위 ${unit}`,
-      "레이어: 기둥=PD-COLUMN · 코어=PD-CORE · 일반/확장/장애인/친환경/평행 주차칸 분리",
+      "레이어: 기둥=PD-COLUMN · 코어=PD-CORE · 차로=PD-AISLE",
+      "주차칸: 일반=PD-STALL · 확장=PD-STALL-EXT · 장애인=PD-STALL-ACC · 친환경=PD-STALL-EV",
     ];
     title.forEach((t, i) => {
       entities += text("PD-TEXT", ox, -6 - i * 1.2, 0.6, t, scale, 0);
@@ -309,7 +385,8 @@ export function buildDxf(state, info = {}, opts = {}) {
     poly,
   };
 
-  const dxf = dxfHeader(unit) + dxfTables() + dxfBlocks()
+  const ext = BB || { x0: 0, y0: 0, x1: plate.width * scale, y1: plate.depth * scale };
+  const dxf = dxfHeader(unit, ext) + dxfTables(ext) + dxfBlocks()
     + pair(0, "SECTION") + pair(2, "ENTITIES") + entities + pair(0, "ENDSEC")
     + pair(0, "EOF");
   return { dxf, meta, stallCount, unit, scale };
@@ -362,7 +439,14 @@ export async function downloadCad(state, info = {}, opts = {}) {
   const built = buildDxf(state, info, opts);
   const name = cadFilename(state, opts.floorIndex ?? 0, Boolean(opts.allFloors), format);
   if (format === "dxf") {
-    downloadDxf(name, built.dxf);
+    // (r560) 손으로 쓴 DXF는 핸들·하위클래스 표시가 없어 AutoCAD가 복구하며 열거나 거부함 → 라이브러리로 정식 AC1015 DXF로 다시 씀
+    let out = built.dxf;
+    try {
+      const { readDxf, writeDxf } = await import("../vendor/nasjidwg/dist/index.js");
+      const txt = writeDxf(readDxf(built.dxf));
+      if (txt && txt.length > 100) out = txt;
+    } catch (e) { /* 실패하면 원래 문자열 */ }
+    downloadDxf(name, out);
     return { ...built, filename: name, format };
   }
   const { data, skipped, downgraded } = await dxfToDwg(built.dxf);

@@ -16,7 +16,7 @@ let sheetMod = null;
 let dxfMod = null;
 let contextMod = null;
 const loadSheet = () => (sheetMod ||= import("./sheet.js?v=559"));
-const loadDxf = () => (dxfMod ||= import("./dxfExport.js?v=559"));
+const loadDxf = () => (dxfMod ||= import("./dxfExport.js?v=560"));
 const loadContext = () => (contextMod ||= import("./context.js?v=559"));
 async function closeContext() {
   const m = await loadContext();
@@ -1856,7 +1856,7 @@ $("sheet-dxf")?.addEventListener("click", async () => {
       format,
       floorIndex: sheetFloor(),
       allFloors,
-      version: "r281",
+      version: "r560",
     });
   } catch (e) {
     alert(`CAD 내보내기 실패: ${e && e.message ? e.message : e}`);
