@@ -6,7 +6,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>주차장 설계</title>
-    <link rel="stylesheet" href="styles.css?v=554" />
+    <link rel="stylesheet" href="styles.css?v=559" />
     <script type="importmap">
       {
         "imports": {
@@ -53,6 +53,10 @@
         <div id="stall-edit-row" class="stall-edit-row" hidden>
           <button id="stall-add" type="button" title="켜고 평면을 클릭하면 그 근처 차로 옆 빈자리에 일반 주차칸(2.5×5m)이 하나씩 들어가요. Esc로 끝">추가</button>
           <button id="stall-del" type="button" title="고른 칸(클릭 · Ctrl+클릭 · Ctrl+끌기)을 지워요. Delete 키도 돼요" disabled>삭제</button>
+        </div>
+        <button id="core-edit" type="button" class="grid-lines-btn core-edit-btn" hidden title="켜면 코어를 끌어 옮기기(기둥선에 맞춤) · 흰 손잡이로 줄이고 키우기 · 밑의 «90° 회전»으로 돌리기">코어 편집<small>옮기기 · 회전 · 크기</small></button>
+        <div id="core-edit-row" class="stall-edit-row core-edit-row" hidden>
+          <button id="core-rot" type="button" title="고른 코어(테두리 진한 것)를 가운데 기준으로 90° 돌려요">90° 회전</button>
         </div>
         <button id="grid-lines" type="button" class="grid-lines-btn" hidden title="기둥 중심을 이은 선 — 선을 끌어 한 줄씩 옮길 수 있어요(배치에 닿지 않는 범위)">기둥선<small>한 줄씩 끌기</small></button>
         <div id="ramp-view-dock" class="choice ramp-dock" data-for="ramp-view" role="tablist" aria-label="램프 선택" hidden>
@@ -220,7 +224,7 @@
           <p class="slide-lead">주차장 외곽을 그리고 층고를 정합니다.</p>
           <div id="map-draw-box" class="map-draw-box">
             <button type="button" id="plate-map-draw" class="primary">외곽 그리기</button>
-            <p class="hint">외곽은 <b>직사각형</b>으로 그려 주세요. 크기는 짧은 변 <b>30m</b>, 긴 변 <b>45m</b> 이상이어야 해요. 다른 모양이거나 더 작으면 다음 단계로 넘어가지 않아요.</p>
+            <p class="hint">외곽은 <b>직사각형</b>으로 그려 주세요. 크기는 짧은 변 <b>20m</b>, 긴 변 <b>25m</b> 이상이어야 해요. 다른 모양이거나 더 작으면 다음 단계로 넘어가지 않아요.</p>
             <p class="hint" id="plate-draw-stats" hidden></p>
           </div>
           <button type="button" id="suggest-size" class="ghost tiny" hidden>법정 대수로 크기 추천</button>
@@ -875,7 +879,7 @@
         <button type="button" id="wizard-next" class="primary">다음</button>
       </nav>
       <select id="circulation" hidden><option value="ccw" selected>반시계</option></select>
-      <p class="note"><span class="hint">버전 2026-11-27 · r554</span></p>
+      <p class="note"><span class="hint">버전 2026-11-27 · r557</span></p>
     </aside>
     </div>
 
@@ -888,7 +892,7 @@
     <button id="plan-expand-hit" type="button" hidden>expand</button>
     <button id="collapse-plan" type="button" hidden>접기</button>
 
-    <script type="module" src="src/main.js?v=554"></script>
+    <script type="module" src="src/main.js?v=559"></script>
     <div id="busy" class="busy" hidden role="status" aria-live="polite">
       <div class="busy-box"><span class="spinner"></span><span id="busy-text">평면 만드는 중…</span><button type="button" id="busy-cancel" class="ghost tiny" hidden>취소</button></div>
     </div>

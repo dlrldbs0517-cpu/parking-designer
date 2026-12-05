@@ -1,5 +1,5 @@
-import { calculateDemand, emptyDemand } from "./demand.js?v=554";
-import { stallRuleTargets } from "./stallTypes.js?v=554";
+import { calculateDemand, emptyDemand } from "./demand.js?v=559";
+import { stallRuleTargets } from "./stallTypes.js?v=559";
 import {
   extendedRequired,
   STALL_W_EXTENDED,
@@ -33,7 +33,7 @@ import {
   coreGridLines,
   fixedGridVariants,
   towerTransferNotes,
-} from "./layout.js?v=554";
+} from "./layout.js?v=559";
 import {
   addModule as chainAddModule,
   applyPlateMeta,
@@ -48,7 +48,7 @@ import {
   analyzeOnPlate,
   buildChain,
   buildChain as buildRampChain,
-} from "./rampModules.js?v=554";
+} from "./rampModules.js?v=559";
 import {
   normalizePolygon,
   outsideBlockRects,
@@ -57,7 +57,7 @@ import {
   polygonFromPlate,
   rectPolygon,
   validatePolygon,
-} from "./polygon.js?v=554";
+} from "./polygon.js?v=559";
 
 export const state = {
   step: 1,
@@ -2667,6 +2667,7 @@ export function resizeCoreResult(index, rect) {
   try { keep = rampKeepOut(state.ramps, P) || []; } catch (e) { keep = []; }
   if (keep.some((b) => b && ov(rect, b))) return { ok: false, why: "램프·진입 구역과 겹쳐요" };
   if (state.cores.some((o, j) => j !== index && ov(rect, o))) return { ok: false, why: "다른 코어와 겹쳐요" };
+  // (r558) 손으로 고칠 때는 차로와의 거리 제한 없음 — 차로·램프 구역·다른 코어와만 안 겹치면 어디든(자동 추천은 그대로)
   const old = { x: c.x, y: c.y, w: c.w, d: c.d };
   const next = { ...c, x: rect.x, y: rect.y, w: rect.w, d: rect.d, manualSize: true, grid: true };
   if (!c.interiorEdit) delete next.interior;   // 안쪽(계단·승강기)은 새 크기로 다시 그림
@@ -2907,9 +2908,24 @@ export function autoCoreCells(onlyIndex = null) {
           if (!tooNear && !keep.some((r) => ov(c, r)) && !placed.some((r) => r && ov(c, r)) && !cands.some((q) => q.x === c.x && q.y === c.y)) cands.unshift(c);
         }
       }
-      let best = null;
-      cands.forEach((c) => {
-        if (Date.now() - t0 > 8000 && best) return;   // 시간 상한
+      // (r559) 두 번 거르기 — 배치 엔진은 그대로, 코어 자리 고르는 순서만 바뀜
+      //  ① 후보 순서를 평면 전체에 고르게 퍼지게(이미 고른 후보와 가장 먼 것부터) — 큰 평면에서 8초 안에 한쪽 벽만 보던 문제
+      {
+        const cen = (q) => [q.x + q.w / 2, q.y + q.d / 2];
+        const rest = cands.slice(); const order = rest.length ? [rest.shift()] : [];
+        while (rest.length) {
+          let bi = 0; let bd = -1;
+          rest.forEach((q, i) => {
+            const [qx, qy] = cen(q);
+            const md = Math.min(...order.map((o) => { const [ox, oy] = cen(o); return Math.hypot(qx - ox, qy - oy); }));
+            if (md > bd) { bd = md; bi = i; }
+          });
+          order.push(rest.splice(bi, 1)[0]);
+        }
+        cands.length = 0; order.forEach((q) => cands.push(q));
+      }
+      const corner = (c) => (((c.x <= x0 + 0.05 || c.x + c.w >= x1 - 0.05) && (c.y <= y0 + 0.05 || c.y + c.d >= y1 - 0.05)) ? 0.5 : 0);
+      const evalAt = (c) => {
         const cores = state.cores.map((o, j) => (j === k ? c : (placed[j] || o)));
         let v = [];
         try {
@@ -2919,11 +2935,33 @@ export function autoCoreCells(onlyIndex = null) {
           }) || [];
         } catch (e) { v = []; }
         const ok = v.filter((r) => r.metrics && r.metrics.valid && !r.metrics.deadEnds);
-        const n = ok.length ? Math.max(...ok.map((r) => r.metrics.stalls || 0)) : -1;
-        // 같으면 모서리(두 벽에 붙음) 우선
-        const corner = ((c.x <= x0 + 0.05 || c.x + c.w >= x1 - 0.05) && (c.y <= y0 + 0.05 || c.y + c.d >= y1 - 0.05)) ? 0.5 : 0;
-        if (!best || n + corner > best.score) best = { score: n + corner, c, n };
+        return ok.length ? Math.max(...ok.map((r) => r.metrics.stalls || 0)) : -1;
+      };
+      // ① 약식(차로 후보 4개)으로 훑기 — 8초 상한
+      const scored = [];
+      const tA = Date.now();
+      cands.forEach((c) => {
+        if (Date.now() - tA > 8000 && scored.length) return;
+        const n = evalAt(c);
+        scored.push({ c, n, score: n + corner(c) });   // 같으면 모서리(두 벽에 붙음) 우선
       });
+      scored.sort((u, v) => v.score - u.score);
+      let best = scored[0] || null;
+      // ② 상위 3개만 실제 추천과 같은 계산(차로 후보 24개)으로 다시 — 8초 상한, 단 2개는 꼭 비교
+      const top = scored.filter((q) => q.n >= 0).slice(0, 3);
+      if (top.length >= 2) {
+        globalThis.__fxN = prevN;
+        const tB = Date.now();
+        let best2 = null;
+        top.forEach((q, i) => {
+          if (i >= 2 && Date.now() - tB > 8000) return;
+          const n = evalAt(q.c);
+          const sc = n + corner(q.c);
+          if (n >= 0 && (!best2 || sc > best2.score)) best2 = { c: q.c, n, score: sc };
+        });
+        globalThis.__fxN = 4;
+        if (best2) best = best2;
+      }
       if (!best || best.n < 0) noLoop = true;
       placed[k] = best && best.n >= 0 ? best.c : core;
     });

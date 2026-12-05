@@ -1,23 +1,23 @@
-import { CLEAR_HEIGHT, SLAB_T, clearHeightOf, requiredClearHeight, minStraightRampLength, rampPositionCheck, rampShape, rampTransitions, recommendCoreCells, stallsPerBay, edgeGap, coreGridLines, rampKeepOut, coreSpecOf, coreSpecFit, pickCoreDoorSide } from "./layout.js?v=554";
-import { housingAreaDivisor, uses, zoneFactors, zoneUseStatus } from "./parkingRules.js?v=554";
-import { drawThumb, invalidatePlanFit, mountPlan, startUPlace, toggleStallAdd, deleteSelectedStalls } from "./plan.js?v=554";
-import { stallRuleTargets } from "./stallTypes.js?v=554";
+import { CLEAR_HEIGHT, SLAB_T, clearHeightOf, requiredClearHeight, minStraightRampLength, rampPositionCheck, rampShape, rampTransitions, recommendCoreCells, stallsPerBay, edgeGap, coreGridLines, rampKeepOut, coreSpecOf, coreSpecFit, pickCoreDoorSide } from "./layout.js?v=559";
+import { housingAreaDivisor, uses, zoneFactors, zoneUseStatus } from "./parkingRules.js?v=559";
+import { drawThumb, invalidatePlanFit, mountPlan, startUPlace, toggleStallAdd, deleteSelectedStalls, rotateSelectedCore } from "./plan.js?v=559";
+import { stallRuleTargets } from "./stallTypes.js?v=559";
 import {
   plateDimsFromPolygon, presetChamferRect, presetL, presetTrapezoid, presetU,
   rectPolygon, validatePolygon, normalizePolygon, offsetPolygon, polygonArea, edgeLengths,
-} from "./polygon.js?v=554";
-import { eumLandUrl, localizer, lookupZoning, lookupZoningAt, outerRings, parcelAt, regionFromAddress, roadAccess } from "./zoning.js?v=554";
-import { openSketch, closeSketch, sketchOpen } from "./sketch.js?v=554";
-import { addBuilding, unplacedBuildings, addCore, addStairCore, applyVariant, autoPlaceCore, buildingOfCore, clearParkPolygon, coreLabel, currentStallRules, demandResult, editRampModules, emit, generatePlate, loadReference, optimizeLayout, parseSpans, placeOverlapExample, placeSplitExample, pinLowerRampOverrides, preparePlateShell, readyFor3d, issueGroups, rampFallback, rampModuleInfo, recommendLayouts, removeBuilding, removeSelection, rotateSelectedRamp, totalStallShortages, gridCombos, adoptGridResults, axisGridCandidates, applyGridChoice, setGridOptions, gridKeyNow, snapAllCores, centeredGrid, setCoreSize, placeCoreNow, addCoreSized, setCoreSpec, deleteCoreAt, setCoreDoor, previewCoreSized, selectCore, selectItem, selectedOpening, selectedRamp, setParkPolygon, setReveal, setSiteType, setStep, setTool, state, subscribe, summary, syncPlateMeta, updateBuilding, updateCore, updateCoreArea, updateEntranceWidth, updateRampSize, updateSiteMargins, plateFromState, rebuildLayout, refitRampForms } from "./state.js?v=554";
+} from "./polygon.js?v=559";
+import { eumLandUrl, localizer, lookupZoning, lookupZoningAt, outerRings, parcelAt, regionFromAddress, roadAccess } from "./zoning.js?v=559";
+import { openSketch, closeSketch, sketchOpen } from "./sketch.js?v=559";
+import { addBuilding, unplacedBuildings, addCore, addStairCore, applyVariant, autoPlaceCore, buildingOfCore, clearParkPolygon, coreLabel, currentStallRules, demandResult, editRampModules, emit, generatePlate, loadReference, optimizeLayout, parseSpans, placeOverlapExample, placeSplitExample, pinLowerRampOverrides, preparePlateShell, readyFor3d, issueGroups, rampFallback, rampModuleInfo, recommendLayouts, removeBuilding, removeSelection, rotateSelectedRamp, totalStallShortages, gridCombos, adoptGridResults, axisGridCandidates, applyGridChoice, setGridOptions, gridKeyNow, snapAllCores, centeredGrid, setCoreSize, placeCoreNow, addCoreSized, setCoreSpec, deleteCoreAt, setCoreDoor, previewCoreSized, selectCore, selectItem, selectedOpening, selectedRamp, setParkPolygon, setReveal, setSiteType, setStep, setTool, state, subscribe, summary, syncPlateMeta, updateBuilding, updateCore, updateCoreArea, updateEntranceWidth, updateRampSize, updateSiteMargins, plateFromState, rebuildLayout, refitRampForms } from "./state.js?v=559";
 let lastFitSlide = 0;   // 평면 카메라 맞춤을 마지막으로 한 단계
 
 // 시트·DXF·주변지도는 클릭 시에만 불러 초기 로딩을 줄인다.
 let sheetMod = null;
 let dxfMod = null;
 let contextMod = null;
-const loadSheet = () => (sheetMod ||= import("./sheet.js?v=554"));
-const loadDxf = () => (dxfMod ||= import("./dxfExport.js?v=554"));
-const loadContext = () => (contextMod ||= import("./context.js?v=554"));
+const loadSheet = () => (sheetMod ||= import("./sheet.js?v=559"));
+const loadDxf = () => (dxfMod ||= import("./dxfExport.js?v=559"));
+const loadContext = () => (contextMod ||= import("./context.js?v=559"));
 async function closeContext() {
   const m = await loadContext();
   return m.closeContext();
@@ -412,7 +412,7 @@ async function rescoreGridsForCores() {
   const idx = opts.map((_, i) => i);
   const n = Math.max(1, Math.min(idx.length, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=554", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=559", import.meta.url), { type: "module" }));
   const ch = Array.from({ length: n }, () => []);
   idx.forEach((i, k) => ch[k % n].push(i));
   const key = coresKey();
@@ -524,7 +524,7 @@ let workerSeq = 0;
 function runInWorker(op, args = []) {
   return new Promise((resolve, reject) => {
     try {
-      if (!worker) worker = new Worker(new URL("./worker.js?v=554", import.meta.url), { type: "module" });
+      if (!worker) worker = new Worker(new URL("./worker.js?v=559", import.meta.url), { type: "module" });
     } catch (error) { reject(error); return; }
     const id = ++workerSeq;
     let snap;
@@ -565,7 +565,7 @@ async function searchGridsParallel() {
   snap0.variants = []; snap0.stalls = [];
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=554", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=559", import.meta.url), { type: "module" }));
   const runBatch = async (combos) => {
     const chunks = Array.from({ length: n }, () => []);
     combos.forEach((c, i) => chunks[i % n].push(c));
@@ -648,7 +648,7 @@ async function recommendParallel() {
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   const snap = structuredClone(state);
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=554", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=559", import.meta.url), { type: "module" }));
   const runBatch = async (combos) => {
     const chunks = Array.from({ length: n }, () => []);
     combos.forEach((c, i) => chunks[i % n].push(c));
@@ -769,8 +769,8 @@ function wizardStepFromSlide(slide) {
   return 3; // 결과 슬라이드(8)
 }
 
-const MIN_SHORT_SIDE = 30;
-const MIN_LONG_SIDE = 45;
+const MIN_SHORT_SIDE = 20;
+const MIN_LONG_SIDE = 25;
 function canLeaveWizard(slide) {
   // 외곽을 그리지도, 크기를 정하지도 않았으면 3단계에서 못 넘어감
   if (slide === 3 && !(state.parkPolygon?.length >= 3 || state.sizeSet)) {
@@ -806,7 +806,7 @@ function canLeaveWizard(slide) {
       }
     }
   }
-  // (2026-12-01) 너무 작은 주차장은 막다른 차로 없는 순환 배치가 안 나와 다음 단계로 못 넘어감 (짧은 변 30m·긴 변 45m 이상)
+  // (2026-12-01) 너무 작은 주차장은 막다른 차로 없는 순환 배치가 안 나와 다음 단계로 못 넘어감 (짧은 변 20m·긴 변 25m 이상, r555)
   if (slide === 3) {
     const poly = (state.parkPolygon && state.parkPolygon.length >= 3) ? state.parkPolygon : null;
     let w = Number(state.parkWidth) || 0; let d = Number(state.parkDepth) || 0;
@@ -1341,7 +1341,7 @@ async function searchCoreSpot(W, D) {
   snap.variants = []; snap.stalls = [];
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   stopGridPool();
-  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=554", import.meta.url), { type: "module" }));
+  gridPool = Array.from({ length: n }, () => new Worker(new URL("./worker.js?v=559", import.meta.url), { type: "module" }));
   const runSpots = async (list, full = false, lite = false) => {
     if (!list.length) return [];
     const ch = Array.from({ length: n }, () => []);
@@ -1720,8 +1720,16 @@ $("grid-lines")?.addEventListener("click", () => {
 $("stall-draw")?.addEventListener("click", () => {
   state.drawStalls = !state.drawStalls;
   if (!state.drawStalls) toggleStallAdd(false);
+  if (state.drawStalls) state.editCore = false;
   emit();
 });
+// (r557) 코어 편집: 켜면 코어 끌어 옮기기 · 손잡이로 크기 · «90° 회전»
+$("core-edit")?.addEventListener("click", () => {
+  state.editCore = !state.editCore;
+  if (state.editCore) { state.drawStalls = false; toggleStallAdd(false); }
+  emit();
+});
+$("core-rot")?.addEventListener("click", () => rotateSelectedCore());
 // (r541) 칸 편집 밑 «추가»(클릭한 곳 근처에 일반 칸 하나) · «삭제»(고른 칸 지우기)
 $("stall-add")?.addEventListener("click", () => toggleStallAdd());
 $("stall-del")?.addEventListener("click", () => deleteSelectedStalls());
@@ -1912,7 +1920,7 @@ function playBuild() {
 
 async function ensureScene() {
   if (!sceneMount) {
-    sceneMount = import("./scene.js?v=554")
+    sceneMount = import("./scene.js?v=559")
       .then((module) => {
         const root = $("scene-root");
         if (!root) throw new Error("scene-root 없음");
@@ -2254,6 +2262,16 @@ function render() {
     if (!sdOn) state.drawStalls = false;
     $("stall-draw").classList.toggle("on", Boolean(state.drawStalls));
     if ($("stall-edit-row")) $("stall-edit-row").hidden = !(sdOn && state.drawStalls);
+  }
+  if ($("core-edit")) {
+    const ceOn = wizardSlide === 8 && !showSheet && !showModel && state.siteType !== "complex";
+    $("core-edit").hidden = !ceOn;
+    if (!ceOn) state.editCore = false;
+    $("core-edit").classList.toggle("on", Boolean(state.editCore));
+    // 위치: 기둥선(50%-72) 위 칸 편집(-68, 켜면 -40 더) 위에 코어 편집(-68, 켜면 밑에 회전 줄 -40)
+    const base = 72 + 68 + 68 + (state.drawStalls ? 40 : 0);
+    $("core-edit").style.top = `calc(50% - ${base + (state.editCore ? 40 : 0)}px)`;
+    if ($("core-edit-row")) { $("core-edit-row").hidden = !(ceOn && state.editCore); $("core-edit-row").style.top = `calc(50% - ${base + 36}px)`; }
   }
   if ($("tab-model")) $("tab-model").classList.toggle("on", showModel);
   if ($("tab-sheet")) $("tab-sheet").classList.toggle("on", showSheet);

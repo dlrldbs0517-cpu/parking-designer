@@ -1,4 +1,4 @@
-import { assignStallTypes, tallyStallTypes, stallRuleTargets, trimExtendedTo } from "./stallTypes.js?v=554";
+import { assignStallTypes, tallyStallTypes, stallRuleTargets, trimExtendedTo } from "./stallTypes.js?v=559";
 import {
   externalBend9090Shape,
   externalCurve90Shape,
@@ -8,14 +8,14 @@ import {
   rampFormOf,
   rampsForLevel,
   spiralRampShape,
-} from "./rampForms.js?v=554";
-import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=554";
+} from "./rampForms.js?v=559";
+import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=559";
 import {
   analyzeOnPlate,
   slopePlan,
   usesModuleLayout,
   buildChain,
-} from "./rampModules.js?v=554";
+} from "./rampModules.js?v=559";
 import {
   polygonFromPlate,
   rectPolygon,
@@ -24,7 +24,7 @@ import {
   isRectangularPlate,
   insetPolygon,
   pointInPolygon,
-} from "./polygon.js?v=554";
+} from "./polygon.js?v=559";
 
 export {
   lowerFloorRamp,
@@ -34,8 +34,8 @@ export {
   spiralRampShape,
   externalBend9090Shape,
   externalUTurn180Shape,
-} from "./rampForms.js?v=554";
-export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=554";
+} from "./rampForms.js?v=559";
+export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=559";
 
 /** 모듈 사슬 램프의 평면 분석(legacy 동등이면 null). */
 function moduleSiteOf(ramp, plate, blocks = []) {
@@ -438,6 +438,20 @@ function freeRampBoxes(ramps, plate) {
     try { pieces = (rampShape(ramp, plate).pieces || []).filter((p) => p && p.w > 0.05 && p.d > 0.05); } catch (e) { pieces = []; }
     if (!pieces.length) return null;
     pieces.forEach((p) => out.push({ ...p }));
+    // (r556) 출입구(벽) → 램프 시작까지의 1층 통로: 코어는 모든 층을 관통하므로 이 통로 위에 오면 안 됨
+    try {
+      if (ramp.placement !== "external" && ramp.edge && Number.isFinite(ramp.t) && plate) {
+        const W = Number(ramp.width) || AISLE; const half = W / 2; const t = ramp.t;
+        const minX = Math.min(...pieces.map((q) => q.x)); const maxX = Math.max(...pieces.map((q) => q.x + q.w));
+        const minY = Math.min(...pieces.map((q) => q.y)); const maxY = Math.max(...pieces.map((q) => q.y + q.d));
+        let g = null;
+        if (ramp.edge === "w" && minX > 0.3) g = { x: 0, y: t - half, w: minX, d: W };
+        else if (ramp.edge === "e" && maxX < plate.width - 0.3) g = { x: maxX, y: t - half, w: plate.width - maxX, d: W };
+        else if (ramp.edge === "s" && minY > 0.3) g = { x: t - half, y: 0, w: W, d: minY };
+        else if (ramp.edge === "n" && maxY < plate.depth - 0.3) g = { x: t - half, y: maxY, w: W, d: plate.depth - maxY };
+        if (g && Math.max(g.w, g.d) < 30) out.push(g);
+      }
+    } catch (e) { /* 없음 */ }
     const cen = (r) => ({ x: r.x + r.w / 2, y: r.y + r.d / 2 });
     const awayFrom = (p, q) => {   // q 반대쪽 끝 앞 6m
       const a = cen(p); const b = cen(q);

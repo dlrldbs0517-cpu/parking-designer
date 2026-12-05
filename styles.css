@@ -1400,3 +1400,7 @@ body[data-wizard="5"] #plan { cursor: none; }
 .stall-edit-row #stall-add.on { background: #1f7a3e; border-color: #1f7a3e; color: #fff; }
 .stall-edit-row #stall-del { color: #b42318; }
 .stall-edit-row #stall-del:disabled { opacity: .45; cursor: default; }
+
+/* (r557) 코어 편집 버튼: 칸 편집 위 — 위치는 main.js가 칸 편집·코어 편집 켜짐에 따라 정함 */
+.core-edit-btn.on { background: #0f766e; border-color: #0f766e; color: #fff; }
+.core-edit-row #core-rot { color: #0f766e; }

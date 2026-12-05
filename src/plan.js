@@ -1,21 +1,21 @@
 const stairsOf = (it) => (it ? (it.stairs || (it.stair ? [it.stair] : [])) : []);
-import { chargerRect, boltPoints } from "./stallMarks.js?v=554";
+import { chargerRect, boltPoints } from "./stallMarks.js?v=559";
 import {
   coreInterior, edgePoint, pickCoreDoorSide, pickEdge, rampFootprint, rampShape,
   rampsForLevel, siteMarginsOf, stairCoreInterior, coreInteriorOf, rampOutsidePlate, coreGridLines, rampKeepOut,
-} from "./layout.js?v=554";
+} from "./layout.js?v=559";
 import {
   analyzeOnPlate, buildChain, slopePlan, usesModuleLayout,
-} from "./rampModules.js?v=554";
+} from "./rampModules.js?v=559";
 import {
   polygonFromPlate, snapPoint, edgeLengths, polygonArea,
-} from "./polygon.js?v=554";
+} from "./polygon.js?v=559";
 import {
   emit, moveLowerRamp, moveOpening, moveRamp, moveRampFree, placeOpening, placeRamp, shiftRampKeepLayout, setRampStartExact, addStallsInRect, moveStallTo, moveStallsBy, stallSpotCheck, stallBlocks, stallSpotNear, addOneStall, deleteStalls, resizeCoreResult,
   selectCore, selectItem, setParkPolygon, state, subscribe, summary, updateCore,
   toggleStallAt, addGridLineMove,
-} from "./state.js?v=554";
-import { floorRampSymbols } from "./rampCut.js?v=554";
+} from "./state.js?v=559";
+import { floorRampSymbols } from "./rampCut.js?v=559";
 
 const camera = { x: 0, y: 0, scale: 12 };
 globalThis.__planCam = camera;   // 시험용(화면↔좌표 변환)
@@ -538,7 +538,7 @@ export function mountPlan(canvas) {
     }
     if (coreHandlesActive()) {
       ctx.save();
-      if (drag && drag.mode === "coreResize" && drag.result) {
+      if (drag && (drag.mode === "coreResize" || drag.mode === "coreMove") && drag.result) {
         const r = drag.rect;
         ctx.fillStyle = drag.bad ? "rgba(196, 64, 48, 0.2)" : "rgba(15, 118, 110, 0.18)";
         ctx.strokeStyle = drag.bad ? "#c44030" : "#0f766e"; ctx.lineWidth = 2.4 / camera.scale;
@@ -550,7 +550,8 @@ export function mountPlan(canvas) {
       ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#0f766e"; ctx.lineWidth = 2 / camera.scale;
       (state.cores || []).forEach((c, i) => {
         if (!c || (c.kind || "building") === "stair") return;
-        const rr = drag && drag.mode === "coreResize" && drag.result && drag.index === i ? drag.rect : c;
+        const rr = drag && (drag.mode === "coreResize" || drag.mode === "coreMove") && drag.result && drag.index === i ? drag.rect : c;
+        if (coreEditActive() && i === coreSel && !drag) { ctx.save(); ctx.strokeStyle = "#0f766e"; ctx.lineWidth = 3 / camera.scale; ctx.strokeRect(c.x, c.y, c.w, c.d); ctx.restore(); }
         coreHandlePts(rr).forEach(([, hx, hy]) => { ctx.fillRect(hx - hs / 2, hy - hs / 2, hs, hs); ctx.strokeRect(hx - hs / 2, hy - hs / 2, hs, hs); });
       });
       ctx.restore();
@@ -640,7 +641,7 @@ export function mountPlan(canvas) {
     // 기둥-칸 이격 치수(0.05m 등)는 확인용 — 화면에는 안 그림 (도면 sheet에서만 필요하면 그쪽에서)
     if (globalThis.__showClearance) drawClearance(ctx);
     drawRoute(ctx);
-    if (gridLinesActive()) drawGridLines(ctx, plate);
+    if (gridLinesActive() || coreEditActive()) drawGridLines(ctx, plate);
     // (r537) 주의 목록에 자리가 있는 항목(빠진 고정 기둥 등): 그 자리에 빨간 점 깜빡임
     {
       const wz = document.body.dataset.wizard;
@@ -811,6 +812,18 @@ export function mountPlan(canvas) {
         const c = state.cores[hd.index];
         drag = { mode: "coreResize", result: true, index: hd.index, side: hd.side, rect: { x: c.x, y: c.y, w: c.w, d: c.d }, orig: { x: c.x, y: c.y, w: c.w, d: c.d } };
         canvas.setPointerCapture(event.pointerId);
+        return;
+      }
+    }
+    // (r557) 코어 편집: 코어 몸통을 잡고 끌면 옮김(기둥선에 맞춰), 클릭하면 회전 대상으로 고름
+    if (coreEditActive() && event.button === 0) {
+      const ci = coreAt(world);
+      if (ci >= 0) {
+        coreSel = ci;
+        const c = state.cores[ci];
+        drag = { mode: "coreMove", result: true, index: ci, start: { ...world }, rect: { x: c.x, y: c.y, w: c.w, d: c.d }, orig: { x: c.x, y: c.y, w: c.w, d: c.d } };
+        canvas.setPointerCapture(event.pointerId);
+        draw();
         return;
       }
     }
@@ -1163,6 +1176,7 @@ export function mountPlan(canvas) {
         return;
       }
     }
+    if (!drag && world && coreEditActive()) { canvas.style.cursor = coreAt(world) >= 0 ? "grab" : ""; return; }
     if (!drag && world && gridLinesActive()) {
       const L = lineAt(world);
       canvas.style.cursor = L ? (L.axis === "x" ? "ew-resize" : "ns-resize") : "";
@@ -1182,6 +1196,14 @@ export function mountPlan(canvas) {
         const o = drag.orig[k];
         state.columns[i] = drag.axis === "x" ? { ...o, x: Math.round((o.x + d) * 1000) / 1000 } : { ...o, y: Math.round((o.y + d) * 1000) / 1000 };
       });
+      draw();
+      return;
+    }
+    if (drag.mode === "coreMove") {
+      const o = drag.orig;
+      drag.rect = snapCoreRect({ x: o.x + world.x - drag.start.x, y: o.y + world.y - drag.start.y, w: o.w, d: o.d });
+      drag.bad = coreRectBad(drag.rect, drag.index);
+      canvas.style.cursor = "grabbing";
       draw();
       return;
     }
@@ -1431,6 +1453,14 @@ export function mountPlan(canvas) {
       state.rampStartSet = true;
       state.roadEdge = e.edge;
       if (!tryMoveRamp(drag.id, e.edge, e.t)) { state.rampStartSet = false; state.roadEdge = prevEdge; emit(); }
+    }
+    if (drag?.mode === "coreMove") {
+      const r = drag.rect; const o = drag.orig; const idx = drag.index;
+      drag = null;
+      canvas.style.cursor = "";
+      if (Math.abs(r.x - o.x) < 0.01 && Math.abs(r.y - o.y) < 0.01) { draw(); return; }
+      applyCoreRect(idx, r, "옮겼어요");
+      return;
     }
     if (drag?.mode === "coreResize" && drag.result) {
       const r = drag.rect; const o = drag.orig; const idx = drag.index;
@@ -2668,8 +2698,54 @@ function paintNorth(ctx, rect) {
 
 
 // ── (r545) 결과 «기둥선» 켬: 코어 손잡이(모서리·변 가운데)를 끌면 기둥선에 딱 맞춰 코어 크기 바꿈 ──
+function coreEditActive() {
+  return typeof document !== "undefined" && document.body.dataset.wizard === "8" && Boolean(state.editCore)
+    && state.resultTab !== "sheet" && state.resultTab !== "model" && state.siteType !== "complex" && (state.cores || []).length > 0;
+}
 function coreHandlesActive() {
-  return gridLinesActive() && state.siteType !== "complex" && (state.cores || []).length > 0;
+  return (gridLinesActive() || coreEditActive()) && state.siteType !== "complex" && (state.cores || []).length > 0;
+}
+let coreSel = 0;   // (r557) 코어 편집에서 고른 코어(회전 대상)
+function coreAt(world) {
+  for (let i = 0; i < (state.cores || []).length; i += 1) {
+    const c = state.cores[i];
+    if (c && (c.kind || "building") !== "stair" && world.x >= c.x && world.x <= c.x + c.w && world.y >= c.y && world.y <= c.y + c.d) return i;
+  }
+  return -1;
+}
+/** 코어 사각형을 기둥선에 맞춤(크기는 그대로 — 왼쪽/오른쪽 변 중 가까운 줄에 붙임) */
+function snapCoreRect(r) {
+  const { gx, gy } = resultCoreLines(); const P = state.plate;
+  const pick = (lines, lo, size, max) => {
+    let best = lo; let bd = Infinity;
+    lines.forEach((l) => [l, l - size].forEach((c) => { if (c >= -0.01 && c + size <= max + 0.01 && Math.abs(c - lo) < bd) { bd = Math.abs(c - lo); best = c; } }));
+    return Math.round(best * 1000) / 1000;
+  };
+  return { x: pick(gx, r.x, r.w, P.width), y: pick(gy, r.y, r.d, P.depth), w: r.w, d: r.d };
+}
+function coreRectBad(r, index) {
+  const ovl = (a, b) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 0.05 && Math.min(a.y + a.d, b.y + b.d) - Math.max(a.y, b.y) > 0.05;
+  if ((state.aisles || []).some((a) => a && ovl(r, a))) return true;
+  let keep = []; try { keep = rampKeepOut(state.ramps, state.plate) || []; } catch (e) { keep = []; }
+  if (keep.some((b) => b && ovl(r, b))) return true;
+  return (state.cores || []).some((o, j) => j !== index && ovl(r, o));
+}
+function applyCoreRect(idx, r, verb) {
+  const res = resizeCoreResult(idx, r);
+  planToast(res.ok
+    ? `코어를 ${verb}.${res.hidden ? ` 걸린 칸 ${res.hidden}대를 뺐어요.` : ""}${res.addedCols ? ` 빈 자리에 기둥 ${res.addedCols}개를 세웠어요.` : ""}`
+    : `거기로는 못 해요 (${res.why}).`);
+  requestDraw();
+  return res.ok;
+}
+/** (r557) 코어 편집 «회전»: 고른 코어를 가운데 기준 90° 돌림(가로·세로 바꿈) → 기둥선에 맞춤 */
+export function rotateSelectedCore() {
+  const i = Math.max(0, Math.min((state.cores || []).length - 1, coreSel));
+  const c = state.cores && state.cores[i];
+  if (!c || !state.plate) return;
+  const cx = c.x + c.w / 2; const cy = c.y + c.d / 2;
+  const r = snapCoreRect({ x: cx - c.d / 2, y: cy - c.w / 2, w: c.d, d: c.w });
+  applyCoreRect(i, r, `90° 돌렸어요 (${Math.round(r.w * 100) / 100} × ${Math.round(r.d * 100) / 100}m)`);
 }
 function coreHandlePts(c) {
   return [["w", c.x, c.y + c.d / 2], ["e", c.x + c.w, c.y + c.d / 2], ["s", c.x + c.w / 2, c.y], ["n", c.x + c.w / 2, c.y + c.d],
