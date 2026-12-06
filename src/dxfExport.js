@@ -1,14 +1,14 @@
-import { chargerRect } from "./stallMarks.js?v=559";
+import { chargerRect } from "./stallMarks.js?v=563";
 /**
  * AutoCAD DXF(AC1015) → DWG(R2000) 내보내기.
  * 단위: 평면 m. unitScale — mm면 ×1000.
  * 한글: \U+XXXX 이스케이프, 스타일 malgun.ttf.
  * 레이어별 ACI 색으로 기둥·코어·주차칸 종류를 구분한다.
  */
-import { closedRing, polygonFromPlate } from "./polygon.js?v=559";
-import { rampFootprint, rampShape, siteMarginsOf } from "./layout.js?v=559";
-import { buildChain } from "./rampModules.js?v=559";
-import { floorRampSymbols } from "./rampCut.js?v=559";
+import { closedRing, polygonFromPlate } from "./polygon.js?v=563";
+import { rampFootprint, rampShape, siteMarginsOf } from "./layout.js?v=563";
+import { buildChain } from "./rampModules.js?v=563";
+import { floorRampSymbols } from "./rampCut.js?v=563";
 
 /** [name, ACI color, linetype] — 색은 모두 다르게 (주차 종류·기둥·코어 구분) */
 const LAYERS = [
@@ -123,14 +123,24 @@ function filledRect(layer, r, scale) {
 function unionOutlines(rects) {
   const rs = (rects || []).filter((r) => r && r.w > 1e-3 && r.d > 1e-3);
   if (!rs.length) return [];
-  const q = (v) => Math.round(v * 1000) / 1000;
-  const xs = [...new Set(rs.flatMap((r) => [q(r.x), q(r.x + r.w)]))].sort((a, b) => a - b);
-  const ys = [...new Set(rs.flatMap((r) => [q(r.y), q(r.y + r.d)]))].sort((a, b) => a - b);
+  // 0.15m보다 가까운 좌표는 하나로 묶음 — 조각끼리 5cm씩 어긋나 생기던 짧은 턱·끊긴 것처럼 보이는 선 없앰
+  const cluster = (vals) => {
+    const sorted = [...new Set(vals.map((v) => Math.round(v * 1000) / 1000))].sort((a, b) => a - b);
+    const map = new Map(); let rep = null;
+    sorted.forEach((v) => { if (rep == null || v - rep > 0.15) rep = v; map.set(v, rep); });
+    return map;
+  };
+  const cx = cluster(rs.flatMap((r) => [r.x, r.x + r.w]));
+  const cy = cluster(rs.flatMap((r) => [r.y, r.y + r.d]));
+  const qx = (v) => cx.get(Math.round(v * 1000) / 1000);
+  const qy = (v) => cy.get(Math.round(v * 1000) / 1000);
+  const xs = [...new Set(cx.values())].sort((a, b) => a - b);
+  const ys = [...new Set(cy.values())].sort((a, b) => a - b);
   const nx = xs.length - 1; const ny = ys.length - 1;
   const fill = new Uint8Array(Math.max(0, nx * ny));
   rs.forEach((r) => {
-    const i0 = xs.indexOf(q(r.x)); const i1 = xs.indexOf(q(r.x + r.w));
-    const j0 = ys.indexOf(q(r.y)); const j1 = ys.indexOf(q(r.y + r.d));
+    const i0 = xs.indexOf(qx(r.x)); const i1 = xs.indexOf(qx(r.x + r.w));
+    const j0 = ys.indexOf(qy(r.y)); const j1 = ys.indexOf(qy(r.y + r.d));
     for (let i = i0; i < i1; i += 1) for (let j = j0; j < j1; j += 1) fill[i * ny + j] = 1;
   });
   const on = (i, j) => i >= 0 && j >= 0 && i < nx && j < ny && fill[i * ny + j] === 1;
@@ -295,7 +305,10 @@ export function buildDxf(state, info = {}, opts = {}) {
     });
 
     (state.drives || []).forEach((d) => {
-      entities += arrow("PD-ARROW", d.x1 + ox, d.y1, d.x2 + ox, d.y2, scale);
+      // (r562) 램프 중심선처럼 여러 토막으로 된 화살표는 마지막 토막(head)에만 화살촉
+      entities += d.head === false
+        ? line("PD-ARROW", d.x1 + ox, d.y1, d.x2 + ox, d.y2, scale)
+        : arrow("PD-ARROW", d.x1 + ox, d.y1, d.x2 + ox, d.y2, scale);
     });
 
     (state.stalls || []).forEach((stall, i) => {

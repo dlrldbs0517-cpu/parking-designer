@@ -1,4 +1,4 @@
-import { assignStallTypes, tallyStallTypes, stallRuleTargets, trimExtendedTo } from "./stallTypes.js?v=559";
+import { assignStallTypes, tallyStallTypes, stallRuleTargets, trimExtendedTo } from "./stallTypes.js?v=563";
 import {
   externalBend9090Shape,
   externalCurve90Shape,
@@ -8,14 +8,14 @@ import {
   rampFormOf,
   rampsForLevel,
   spiralRampShape,
-} from "./rampForms.js?v=559";
-import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=559";
+} from "./rampForms.js?v=563";
+import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=563";
 import {
   analyzeOnPlate,
   slopePlan,
   usesModuleLayout,
   buildChain,
-} from "./rampModules.js?v=559";
+} from "./rampModules.js?v=563";
 import {
   polygonFromPlate,
   rectPolygon,
@@ -24,7 +24,7 @@ import {
   isRectangularPlate,
   insetPolygon,
   pointInPolygon,
-} from "./polygon.js?v=559";
+} from "./polygon.js?v=563";
 
 export {
   lowerFloorRamp,
@@ -34,8 +34,8 @@ export {
   spiralRampShape,
   externalBend9090Shape,
   externalUTurn180Shape,
-} from "./rampForms.js?v=559";
-export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=559";
+} from "./rampForms.js?v=563";
+export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=563";
 
 /** 모듈 사슬 램프의 평면 분석(legacy 동등이면 null). */
 function moduleSiteOf(ramp, plate, blocks = []) {
@@ -5309,8 +5309,22 @@ function buildArrows(plate, aisles, openings, ramp, dir, both) {
   });
   if (internal) {
     // 램프 중심선을 따라 입구 → 도착 방향 화살표 (양 끝 라벨과 겹치지 않게 1.5m씩 줄임)
-    const shape = rampShape(ramp, plate);
-    let pts = shape.path && shape.path.length >= 2 ? shape.path.map((p) => ({ x: p.x, y: p.y })) : [];
+    let pts = [];
+    // (r562) 모듈 사슬 램프(직선+회전 등): 사슬 중심선(samples)을 따라 그림.
+    //  예전엔 옛 직선 모양(rampShape)의 중심선을 써서, 꺾이는 램프에서 화살표가 칸·벽 위로 일직선으로 지나갔음.
+    try {
+      if (Array.isArray(ramp.modules) && ramp.modules.length && Number.isFinite(ramp.x) && Number.isFinite(ramp.y) && usesModuleLayout(ramp, plate)) {
+        const mods = buildChain(ramp).modules || [];
+        mods.forEach((m) => (m.samples || []).forEach((q) => {
+          const last = pts[pts.length - 1];
+          if (!last || Math.hypot(q.x - last.x, q.y - last.y) > 1.2) pts.push({ x: q.x, y: q.y });
+        }));
+      }
+    } catch (e) { pts = []; }
+    if (pts.length < 2) {
+      const shape = rampShape(ramp, plate);
+      pts = shape.path && shape.path.length >= 2 ? shape.path.map((p) => ({ x: p.x, y: p.y })) : [];
+    }
     if (pts.length < 2) {
       const box = rampFootprint(ramp, plate);
       const c = centerOf(box);
@@ -5325,9 +5339,22 @@ function buildArrows(plate, aisles, openings, ramp, dir, both) {
       const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
       return { x: a.x + ((b.x - a.x) / len) * d, y: a.y + ((b.y - a.y) / len) * d };
     };
-    pts[0] = trim(pts[0], pts[1], 1.5);
+    // (r562) 양 끝을 «경로 길이»로 1.5m씩 줄임 — 점이 촘촘한 곡선 경로에서 한 점만 옮기면 화살표가 뒤로 꺾였음
+    const cutStart = (arr, d) => {
+      let left = d;
+      while (arr.length >= 2) {
+        const seg = Math.hypot(arr[1].x - arr[0].x, arr[1].y - arr[0].y);
+        if (seg > left + 1e-6) { arr[0] = trim(arr[0], arr[1], left); return arr; }
+        left -= seg; arr.shift();
+      }
+      return arr;
+    };
+    const total = pts.reduce((acc, q, i) => (i ? acc + Math.hypot(q.x - pts[i - 1].x, q.y - pts[i - 1].y) : 0), 0);
+    if (total > 4) {
+      pts = cutStart(pts, 1.5);
+      pts = cutStart(pts.reverse(), 1.5).reverse();
+    }
     const n = pts.length;
-    pts[n - 1] = trim(pts[n - 1], pts[n - 2], 1.5);
     for (let i = 1; i < n; i += 1) {
       segments.push({ x1: pts[i - 1].x, y1: pts[i - 1].y, x2: pts[i].x, y2: pts[i].y, arrow: true, phase: "arrow", onRamp: true, head: i === n - 1 });
     }

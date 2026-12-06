@@ -1,21 +1,21 @@
 const stairsOf = (it) => (it ? (it.stairs || (it.stair ? [it.stair] : [])) : []);
-import { chargerRect, boltPoints } from "./stallMarks.js?v=559";
+import { chargerRect, boltPoints } from "./stallMarks.js?v=563";
 import {
   coreInterior, edgePoint, pickCoreDoorSide, pickEdge, rampFootprint, rampShape,
   rampsForLevel, siteMarginsOf, stairCoreInterior, coreInteriorOf, rampOutsidePlate, coreGridLines, rampKeepOut,
-} from "./layout.js?v=559";
+} from "./layout.js?v=563";
 import {
   analyzeOnPlate, buildChain, slopePlan, usesModuleLayout,
-} from "./rampModules.js?v=559";
+} from "./rampModules.js?v=563";
 import {
   polygonFromPlate, snapPoint, edgeLengths, polygonArea,
-} from "./polygon.js?v=559";
+} from "./polygon.js?v=563";
 import {
   emit, moveLowerRamp, moveOpening, moveRamp, moveRampFree, placeOpening, placeRamp, shiftRampKeepLayout, setRampStartExact, addStallsInRect, moveStallTo, moveStallsBy, stallSpotCheck, stallBlocks, stallSpotNear, addOneStall, deleteStalls, resizeCoreResult,
   selectCore, selectItem, setParkPolygon, state, subscribe, summary, updateCore,
   toggleStallAt, addGridLineMove,
-} from "./state.js?v=559";
-import { floorRampSymbols } from "./rampCut.js?v=559";
+} from "./state.js?v=563";
+import { floorRampSymbols } from "./rampCut.js?v=563";
 
 const camera = { x: 0, y: 0, scale: 12 };
 globalThis.__planCam = camera;   // 시험용(화면↔좌표 변환)
@@ -907,7 +907,8 @@ export function mountPlan(canvas) {
       } catch (e) { /* 격자 없음 */ }
     }
     // (2026-12-01) 코어 단계: 고른 코어의 변을 끌어 가로·세로 크기 바꾸기(기둥 줄에 맞춰)
-    if (document.body.dataset.wizard === "6" && (state.corePlaced || state.coreSet) && state.siteType !== "complex") {
+    // (r563) 단지형도 같은 방식으로 동 코어 크기 바꾸기
+    if (document.body.dataset.wizard === "6" && (state.corePlaced || state.coreSet)) {
       const side = coreEdgeAt(world);
       if (side) {
         const ci = side.index;
@@ -2047,6 +2048,7 @@ function drawRoute(ctx) {
       ctx.moveTo(segment.x1, segment.y1);
       ctx.lineTo(segment.x2, segment.y2);
       ctx.stroke();
+      if (segment.head === false) return;   // (r562) 곡선 램프 중심선: 마지막 토막에만 화살촉
       const angle = Math.atan2(segment.y2 - segment.y1, segment.x2 - segment.x1);
       const size = 0.85;
       ctx.beginPath();
@@ -2700,10 +2702,10 @@ function paintNorth(ctx, rect) {
 // ── (r545) 결과 «기둥선» 켬: 코어 손잡이(모서리·변 가운데)를 끌면 기둥선에 딱 맞춰 코어 크기 바꿈 ──
 function coreEditActive() {
   return typeof document !== "undefined" && document.body.dataset.wizard === "8" && Boolean(state.editCore)
-    && state.resultTab !== "sheet" && state.resultTab !== "model" && state.siteType !== "complex" && (state.cores || []).length > 0;
+    && state.resultTab !== "sheet" && state.resultTab !== "model" && (state.cores || []).length > 0;   // (r563) 단지형 포함
 }
 function coreHandlesActive() {
-  return (gridLinesActive() || coreEditActive()) && state.siteType !== "complex" && (state.cores || []).length > 0;
+  return (gridLinesActive() || coreEditActive()) && (state.cores || []).length > 0;
 }
 let coreSel = 0;   // (r557) 코어 편집에서 고른 코어(회전 대상)
 function coreAt(world) {

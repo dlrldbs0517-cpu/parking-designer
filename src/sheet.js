@@ -1,11 +1,11 @@
-import { chargerRect } from "./stallMarks.js?v=559";
+import { chargerRect } from "./stallMarks.js?v=563";
 import {
   AISLE, FLOOR_H, RAMP_SLOPE_STRAIGHT, coreInterior, coreInteriorOf, pickCoreDoorSide,
   rampFootprint, siteMarginsOf, stairCoreInterior,
-} from "./layout.js?v=559";
-import { buildChain, slopePlan } from "./rampModules.js?v=559";
-import { polygonFromPlate } from "./polygon.js?v=559";
-import { floorRampSymbols } from "./rampCut.js?v=559";
+} from "./layout.js?v=563";
+import { buildChain, slopePlan } from "./rampModules.js?v=563";
+import { polygonFromPlate } from "./polygon.js?v=563";
+import { floorRampSymbols } from "./rampCut.js?v=563";
 
 const EDGE = { n: "북", e: "동", s: "남", w: "서" };
 
@@ -252,7 +252,10 @@ export function renderSheet(paint, state, info, floorIndex) {
     y2: point.y,
   }));
   drives.forEach((segment) => {
-    paint.arrow(xOf(segment.x1), yOf(segment.y1), xOf(segment.x2), yOf(segment.y2), state.connected ? "#1d4e89" : "#9a3412");
+    const col = state.connected ? "#1d4e89" : "#9a3412";
+    // (r562) 여러 토막 화살표(곡선 램프 중심선)는 마지막 토막에만 화살촉
+    if (segment.head === false) paint.line(xOf(segment.x1), yOf(segment.y1), xOf(segment.x2), yOf(segment.y2), col, 1.4);
+    else paint.arrow(xOf(segment.x1), yOf(segment.y1), xOf(segment.x2), yOf(segment.y2), col);
   });
 
   dimension(paint, xOf(0), yOf(0) + 28, xOf(plate.width), yOf(0) + 28, `${plate.width.toFixed(1)} m`);
