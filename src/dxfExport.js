@@ -1,14 +1,14 @@
-import { chargerRect } from "./stallMarks.js?v=573";
+import { chargerRect } from "./stallMarks.js?v=574";
 /**
  * AutoCAD DXF(AC1015) → DWG(R2000) 내보내기.
  * 단위: 평면 m. unitScale — mm면 ×1000.
  * 한글: \U+XXXX 이스케이프, 스타일 malgun.ttf.
  * 레이어별 ACI 색으로 기둥·코어·주차칸 종류를 구분한다.
  */
-import { closedRing, polygonFromPlate } from "./polygon.js?v=573";
-import { rampFootprint, rampShape, siteMarginsOf } from "./layout.js?v=573";
-import { buildChain } from "./rampModules.js?v=573";
-import { floorRampSymbols } from "./rampCut.js?v=573";
+import { closedRing, polygonFromPlate } from "./polygon.js?v=574";
+import { rampFootprint, rampShape, siteMarginsOf } from "./layout.js?v=574";
+import { buildChain } from "./rampModules.js?v=574";
+import { floorRampSymbols } from "./rampCut.js?v=574";
 
 /** [name, ACI color, linetype] — 색은 모두 다르게 (주차 종류·기둥·코어 구분) */
 const LAYERS = [
@@ -406,7 +406,9 @@ export function buildDxf(state, info = {}, opts = {}) {
 }
 
 export function cadFilename(state, floorIndex, allFloors, format = "dwg") {
-  const v = state.variantIndex != null ? `V${state.variantIndex + 1}` : "plan";
+  // (r574) 파일 이름도 화면의 안 번호(1안·2안) — 내부 번호(V10 등) 안 씀
+  const rank = state.variantIndex != null ? state.variantRankMap?.[state.variantIndex] : null;
+  const v = rank ? `${rank}안` : "plan";
   const floor = allFloors ? "all" : `B${(floorIndex ?? 0) + 1}`;
   const day = new Date().toISOString().slice(0, 10).replace(/-/g, "");
   const ext = format === "dxf" ? "dxf" : "dwg";
