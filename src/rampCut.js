@@ -3,8 +3,8 @@
 //    절단 위치에 꺾은 절단선, 그 위(절단면보다 높은) 부분은 숨은선(점선). 화살표는 내려가는 방향 "DN"(사용자 요청).
 //  - 이 층에서 "내려가는" 램프(이 층→아래층): 전부 바닥 아래 → 실선, "DN".
 // 평면(plan.js)·A3 도면(sheet.js)·DXF가 같은 기하를 쓴다.
-import { rampShape, rampsForLevel } from "./layout.js?v=570";
-import { slopePlan } from "./rampModules.js?v=570";
+import { rampShape, rampsForLevel } from "./layout.js?v=571";
+import { slopePlan } from "./rampModules.js?v=571";
 
 export const CUT_H = 1.5;
 

@@ -1,21 +1,21 @@
 const stairsOf = (it) => (it ? (it.stairs || (it.stair ? [it.stair] : [])) : []);
-import { chargerRect, boltPoints } from "./stallMarks.js?v=570";
+import { chargerRect, boltPoints } from "./stallMarks.js?v=571";
 import {
   coreInterior, edgePoint, pickCoreDoorSide, pickEdge, rampFootprint, rampShape,
   rampsForLevel, siteMarginsOf, stairCoreInterior, coreInteriorOf, rampOutsidePlate, coreGridLines, rampKeepOut,
-} from "./layout.js?v=570";
+} from "./layout.js?v=571";
 import {
   analyzeOnPlate, buildChain, slopePlan, usesModuleLayout,
-} from "./rampModules.js?v=570";
+} from "./rampModules.js?v=571";
 import {
   polygonFromPlate, snapPoint, edgeLengths, polygonArea,
-} from "./polygon.js?v=570";
+} from "./polygon.js?v=571";
 import {
   emit, moveLowerRamp, moveOpening, moveRamp, moveRampFree, placeOpening, placeRamp, shiftRampKeepLayout, setRampStartExact, addStallsInRect, moveStallTo, moveStallsBy, stallSpotCheck, stallBlocks, stallSpotNear, addOneStall, deleteStalls, resizeCoreResult,
   selectCore, selectItem, setParkPolygon, state, subscribe, summary, updateCore,
   toggleStallAt, addGridLineMove,
-} from "./state.js?v=570";
-import { floorRampSymbols } from "./rampCut.js?v=570";
+} from "./state.js?v=571";
+import { floorRampSymbols } from "./rampCut.js?v=571";
 
 const camera = { x: 0, y: 0, scale: 12 };
 globalThis.__planCam = camera;   // 시험용(화면↔좌표 변환)

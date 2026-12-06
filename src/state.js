@@ -1,5 +1,5 @@
-import { calculateDemand, emptyDemand } from "./demand.js?v=570";
-import { stallRuleTargets } from "./stallTypes.js?v=570";
+import { calculateDemand, emptyDemand } from "./demand.js?v=571";
+import { stallRuleTargets } from "./stallTypes.js?v=571";
 import {
   extendedRequired,
   STALL_W_EXTENDED,
@@ -34,7 +34,7 @@ import {
   coreGridLines,
   fixedGridVariants,
   towerTransferNotes,
-} from "./layout.js?v=570";
+} from "./layout.js?v=571";
 import {
   addModule as chainAddModule,
   applyPlateMeta,
@@ -49,7 +49,7 @@ import {
   analyzeOnPlate,
   buildChain,
   buildChain as buildRampChain,
-} from "./rampModules.js?v=570";
+} from "./rampModules.js?v=571";
 import {
   normalizePolygon,
   outsideBlockRects,
@@ -58,7 +58,7 @@ import {
   polygonFromPlate,
   rectPolygon,
   validatePolygon,
-} from "./polygon.js?v=570";
+} from "./polygon.js?v=571";
 
 export const state = {
   step: 1,
@@ -2752,6 +2752,13 @@ export function resizeCoreResult(index, rect) {
   try { keep = rampKeepOut(state.ramps, P) || []; } catch (e) { keep = []; }
   if (keep.some((b) => b && ov(rect, b))) return { ok: false, why: "램프·진입 구역과 겹쳐요" };
   if (state.cores.some((o, j) => j !== index && ov(rect, o))) return { ok: false, why: "다른 코어와 겹쳐요" };
+  // (r571) 다각형 평면: 외곽선 밖(잘려 나간 땅)으로는 못 감
+  if (Array.isArray(P.polygon) && P.polygon.length >= 3) {
+    const pg = P.polygon;
+    const pin = (px, py) => { let ins = false; for (let i = 0, j = pg.length - 1; i < pg.length; j = i, i += 1) { const a = pg[i]; const b = pg[j]; if ((a.y > py) !== (b.y > py) && px < ((b.x - a.x) * (py - a.y)) / (b.y - a.y) + a.x) ins = !ins; } return ins; };
+    const r = rect;
+    if (![[r.x + 0.05, r.y + 0.05], [r.x + r.w - 0.05, r.y + 0.05], [r.x + 0.05, r.y + r.d - 0.05], [r.x + r.w - 0.05, r.y + r.d - 0.05]].every(([px, py]) => pin(px, py))) return { ok: false, why: "평면 밖이에요" };
+  }
   // (r558) 손으로 고칠 때는 차로와의 거리 제한 없음 — 차로·램프 구역·다른 코어와만 안 겹치면 어디든(자동 추천은 그대로)
   const old = { x: c.x, y: c.y, w: c.w, d: c.d };
   const next = { ...c, x: rect.x, y: rect.y, w: rect.w, d: rect.d, manualSize: true, grid: true };
@@ -2973,6 +2980,15 @@ export function autoCoreCells(onlyIndex = null) {
     return [...set].filter((v) => v >= lo - 0.01);
   };
   const t0 = Date.now();
+  const poly = Array.isArray(plate.polygon) && plate.polygon.length >= 3 ? plate.polygon : null;
+  const polyIn = poly ? (px, py) => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i, i += 1) {
+      const a = poly[i]; const b = poly[j];
+      if ((a.y > py) !== (b.y > py) && px < ((b.x - a.x) * (py - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+    }
+    return inside;
+  } : null;
   const prevN = globalThis.__fxN;
   globalThis.__fxN = 4;
   const placed = [];
@@ -2998,6 +3014,8 @@ export function autoCoreCells(onlyIndex = null) {
       sx.forEach(({ p: x, s: w }) => sy.forEach(({ p: y, s: d }) => {
         const c = { ...core, x, y, w, d };
         if (keep.some((r) => ov(c, r)) || placed.some((r) => ov(c, r))) return;
+        // (r571) ㄱ·ㄷ자 등 다각형 평면: 코어 네 모서리가 외곽선 안이어야(잘려 나간 빈 땅에 코어가 놓이던 것)
+        if (polyIn && ![[x + 0.05, y + 0.05], [x + w - 0.05, y + 0.05], [x + 0.05, y + d - 0.05], [x + w - 0.05, y + d - 0.05], [x + w / 2, y + d / 2]].every(([px, py]) => polyIn(px, py))) return;
         // (r499) 단지형: 다른 동 코어와는 DONG_GAP(m) 이상 띄움(동끼리 붙지 않게)
         if (state.siteType === "complex" && placed.some((r) => r && ov(c, { x: r.x - DONG_GAP, y: r.y - DONG_GAP, w: r.w + 2 * DONG_GAP, d: r.d + 2 * DONG_GAP }))) return;
         const side = x <= x0 + 0.05 || x + w >= x1 - 0.05 || y <= y0 + 0.05 || y + d >= y1 - 0.05;
