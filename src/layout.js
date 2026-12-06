@@ -1,4 +1,4 @@
-import { assignStallTypes, tallyStallTypes, stallRuleTargets, trimExtendedTo } from "./stallTypes.js?v=563";
+import { assignStallTypes, tallyStallTypes, stallRuleTargets, trimExtendedTo } from "./stallTypes.js?v=570";
 import {
   externalBend9090Shape,
   externalCurve90Shape,
@@ -8,14 +8,14 @@ import {
   rampFormOf,
   rampsForLevel,
   spiralRampShape,
-} from "./rampForms.js?v=563";
-import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=563";
+} from "./rampForms.js?v=570";
+import { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=570";
 import {
   analyzeOnPlate,
   slopePlan,
   usesModuleLayout,
   buildChain,
-} from "./rampModules.js?v=563";
+} from "./rampModules.js?v=570";
 import {
   polygonFromPlate,
   rectPolygon,
@@ -24,7 +24,7 @@ import {
   isRectangularPlate,
   insetPolygon,
   pointInPolygon,
-} from "./polygon.js?v=563";
+} from "./polygon.js?v=570";
 
 export {
   lowerFloorRamp,
@@ -34,8 +34,8 @@ export {
   spiralRampShape,
   externalBend9090Shape,
   externalUTurn180Shape,
-} from "./rampForms.js?v=563";
-export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=563";
+} from "./rampForms.js?v=570";
+export { layoutComplex, layoutLoopFirst } from "./complexLayout.js?v=570";
 
 /** 모듈 사슬 램프의 평면 분석(legacy 동등이면 null). */
 function moduleSiteOf(ramp, plate, blocks = []) {
@@ -449,7 +449,7 @@ function freeRampBoxes(ramps, plate) {
         else if (ramp.edge === "e" && maxX < plate.width - 0.3) g = { x: maxX, y: t - half, w: plate.width - maxX, d: W };
         else if (ramp.edge === "s" && minY > 0.3) g = { x: t - half, y: 0, w: W, d: minY };
         else if (ramp.edge === "n" && maxY < plate.depth - 0.3) g = { x: t - half, y: maxY, w: W, d: plate.depth - maxY };
-        if (g && Math.max(g.w, g.d) < 30) out.push(g);
+        if (g && Math.max(g.w, g.d) < 30) out.push({ ...g, passage: true });   // (r564) passage: 코어만 막음(칸은 1층 통로 밑이라 괜찮음)
       }
     } catch (e) { /* 없음 */ }
     const cen = (r) => ({ x: r.x + r.w / 2, y: r.y + r.d / 2 });
@@ -1086,7 +1086,7 @@ export function rampFootprint(ramp, plate) {
 }
 
 /** 모듈 사슬 AABB — length/t가 비어도 좌표가 NaN이 되지 않게. */
-function moduleRects(ramp) {
+export function moduleRects(ramp) {
   try {
     return (buildChain(ramp).modules || []).flatMap((m) => m.rects || []).filter((r) => (
       Number.isFinite(r?.x) && Number.isFinite(r?.y) && r.w > 0.05 && r.d > 0.05
@@ -4511,7 +4511,8 @@ function approachAisle(ramp, plate) {
       const sideU0 = sgn > 0 ? ramp.t + half : ramp.t - half - AISLE;
       return [
         { ...aisle, ...local.rect({ u0: ramp.t - half, u1: ramp.t + half, v0: end, v1: across }) },
-        { ...aisle, role: "approach", ...local.rect({ u0: sideU0, u1: sideU0 + AISLE, v0: farStart, v1: across }) },
+        // (r567) 옆 칸은 램프 끝(end)부터만 — farStart부터 트면 램프 마지막 몇 m 옆에 차가 못 쓰는 차로 혹(빈 땅)이 생겼음
+        { ...aisle, role: "approach", ...local.rect({ u0: sideU0, u1: sideU0 + AISLE, v0: Math.max(farStart, end), v1: across }) },
       ];
     }
   }

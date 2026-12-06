@@ -1,21 +1,21 @@
 const stairsOf = (it) => (it ? (it.stairs || (it.stair ? [it.stair] : [])) : []);
-import { chargerRect, boltPoints } from "./stallMarks.js?v=563";
+import { chargerRect, boltPoints } from "./stallMarks.js?v=570";
 import {
   coreInterior, edgePoint, pickCoreDoorSide, pickEdge, rampFootprint, rampShape,
   rampsForLevel, siteMarginsOf, stairCoreInterior, coreInteriorOf, rampOutsidePlate, coreGridLines, rampKeepOut,
-} from "./layout.js?v=563";
+} from "./layout.js?v=570";
 import {
   analyzeOnPlate, buildChain, slopePlan, usesModuleLayout,
-} from "./rampModules.js?v=563";
+} from "./rampModules.js?v=570";
 import {
   polygonFromPlate, snapPoint, edgeLengths, polygonArea,
-} from "./polygon.js?v=563";
+} from "./polygon.js?v=570";
 import {
   emit, moveLowerRamp, moveOpening, moveRamp, moveRampFree, placeOpening, placeRamp, shiftRampKeepLayout, setRampStartExact, addStallsInRect, moveStallTo, moveStallsBy, stallSpotCheck, stallBlocks, stallSpotNear, addOneStall, deleteStalls, resizeCoreResult,
   selectCore, selectItem, setParkPolygon, state, subscribe, summary, updateCore,
   toggleStallAt, addGridLineMove,
-} from "./state.js?v=563";
-import { floorRampSymbols } from "./rampCut.js?v=563";
+} from "./state.js?v=570";
+import { floorRampSymbols } from "./rampCut.js?v=570";
 
 const camera = { x: 0, y: 0, scale: 12 };
 globalThis.__planCam = camera;   // 시험용(화면↔좌표 변환)
@@ -1470,7 +1470,7 @@ export function mountPlan(canvas) {
       if (!["x", "y", "w", "d"].some((k) => Math.abs(r[k] - o[k]) > 0.01)) { draw(); return; }
       const res = resizeCoreResult(idx, r);
       planToast(res.ok
-        ? `코어를 ${Math.round(r.w * 100) / 100} × ${Math.round(r.d * 100) / 100}m로 바꿨어요.${res.hidden ? ` 걸린 칸 ${res.hidden}대를 뺐어요.` : ""}${res.addedCols ? ` 빈 자리에 기둥 ${res.addedCols}개를 세웠어요.` : ""}`
+        ? `코어를 ${Math.round(r.w * 100) / 100} × ${Math.round(r.d * 100) / 100}m로 바꿨어요.${res.hidden ? ` 걸린 칸 ${res.hidden}대를 뺐어요.` : ""}${res.addedCols ? ` 빈 자리에 기둥 ${res.addedCols}개를 세웠어요.` : ""}${res.filled ? ` 빈 자리에 칸 ${res.filled}대를 넣었어요.` : ""}`
         : `그 크기로는 못 바꿔요 (${res.why}).`);
       draw();
       return;
@@ -2735,7 +2735,7 @@ function coreRectBad(r, index) {
 function applyCoreRect(idx, r, verb) {
   const res = resizeCoreResult(idx, r);
   planToast(res.ok
-    ? `코어를 ${verb}.${res.hidden ? ` 걸린 칸 ${res.hidden}대를 뺐어요.` : ""}${res.addedCols ? ` 빈 자리에 기둥 ${res.addedCols}개를 세웠어요.` : ""}`
+    ? `코어를 ${verb}.${res.hidden ? ` 걸린 칸 ${res.hidden}대를 뺐어요.` : ""}${res.addedCols ? ` 빈 자리에 기둥 ${res.addedCols}개를 세웠어요.` : ""}${res.filled ? ` 빈 자리에 칸 ${res.filled}대를 넣었어요.` : ""}`
     : `거기로는 못 해요 (${res.why}).`);
   requestDraw();
   return res.ok;

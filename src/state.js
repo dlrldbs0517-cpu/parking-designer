@@ -1,9 +1,10 @@
-import { calculateDemand, emptyDemand } from "./demand.js?v=563";
-import { stallRuleTargets } from "./stallTypes.js?v=563";
+import { calculateDemand, emptyDemand } from "./demand.js?v=570";
+import { stallRuleTargets } from "./stallTypes.js?v=570";
 import {
   extendedRequired,
   STALL_W_EXTENDED,
   rampFootprint as rampFootprintL,
+  moduleRects as moduleRectsL,
   rampsForLevel,
   basementCount,
   bestLayoutFor,
@@ -33,7 +34,7 @@ import {
   coreGridLines,
   fixedGridVariants,
   towerTransferNotes,
-} from "./layout.js?v=563";
+} from "./layout.js?v=570";
 import {
   addModule as chainAddModule,
   applyPlateMeta,
@@ -48,7 +49,7 @@ import {
   analyzeOnPlate,
   buildChain,
   buildChain as buildRampChain,
-} from "./rampModules.js?v=563";
+} from "./rampModules.js?v=570";
 import {
   normalizePolygon,
   outsideBlockRects,
@@ -57,7 +58,7 @@ import {
   polygonFromPlate,
   rectPolygon,
   validatePolygon,
-} from "./polygon.js?v=563";
+} from "./polygon.js?v=570";
 
 export const state = {
   step: 1,
@@ -104,7 +105,7 @@ export const state = {
   rampPos: "auto",
   stallRules: {
     disabled: true,
-    disabledRate: 0.04,
+    disabledRate: 0.03,   // (r569) 서울 조례 3%(부설주차장 10대 이상, 올림) — 설정 창 기본값과 맞춤
     parallel: false,   // (2026-12-01) 자투리 평행주차 기능 뺌
     ecoMode: "auto",
     ecoRate: 0.05,
@@ -292,7 +293,7 @@ export function currentStallRules() {
     legalStalls,
     ecoAuto,
     ecoBasis: demand.ecoBasis || "",
-    disabledRate: Number(base.disabledRate) || 0.04,
+    disabledRate: Number(base.disabledRate) || 0.03,
     ecoRate: Number(base.ecoRate) || 0.05,
     parallel: base.parallel !== false,
   };
@@ -545,6 +546,84 @@ function adopt(result, keepObjects) {
   appendTransferNotes();
   // (r550) 기둥 격자 우선 — 배치를 받자마자 칸에만 막힌 빠진 기둥은 다시 세움
   try { restoreLostColumns(); } catch (e) { /* 그대로 */ }
+  // (r566) 남은 빈 땅 채우기: 차로 옆 5m 띠에 아무것도 안 걸리는 일반 칸 자리가 있으면 넣음
+  try { fillPockets(result); } catch (e) { /* 그대로 */ }
+}
+
+/** (r568) 엔진과 같은 일반 칸 깊이: 확장형 30% 대상(법정 50대 이상)이면 모든 줄을 5.2m로 맞춤, 아니면 5.0m */
+function stallDepthNow() {
+  try { return extendedRequired({ ...(state.plate || {}), legalStalls: currentStallRules().legalStalls }) ? 5.2 : 5.0; } catch (e) { return 5.0; }
+}
+
+/**
+ * (r566) 배치를 받은 뒤 빈 땅 채우기. 엔진이 «출입구 앞»(이 층에선 안 쓰는 1층 출입구)·«접근 차로 앞» 등으로
+ * 비워 둔 곳 중, 차로 옆 5m 띠에 칸·차로·기둥·코어·램프(+진입·도착 6m)·코어 문 앞·보행 통로·평면 밖과 안 겹치는
+ * 일반 칸(2.5×5) 자리를 띠 따라 0.1m씩 밀며 채운다. 실제로 이 층 차로와 이어진 출입구 앞은 계속 비움.
+ */
+function fillPockets(result) {
+  const P = state.plate;
+  if (!P || !Array.isArray(state.aisles) || !state.aisles.length) return 0;
+  const SW = 2.5; const SD = stallDepthNow();   // (r568) 엔진과 같은 깊이(확장형 대상이면 5.2)
+  const ov = (a, b) => a.x < b.x + b.w - 0.02 && b.x < a.x + a.w - 0.02 && a.y < b.y + b.d - 0.02 && b.y < a.y + a.d - 0.02;
+  const gap = (a, b) => Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w), a.y - (b.y + b.d), b.y - (a.y + a.d), 0);
+  const aisles = state.aisles.filter((a) => a && Math.min(a.w, a.d) >= 5.5);
+  const B = manualBlocks(null)
+    .concat((result && result.walkways) || [])
+    .concat(P.blockRects || [])
+    .concat((state.cores || []).map((c) => c && c.interior && c.interior.doorClear).filter(Boolean));
+  (state.openings || []).forEach((o) => {
+    if (!o || !o.edge) return;
+    const dep = 1.2; const W = Number(o.width) || 6;
+    const m = o.edge === "s" ? { x: o.t - W / 2, y: 0, w: W, d: dep } : o.edge === "n" ? { x: o.t - W / 2, y: P.depth - dep, w: W, d: dep }
+      : o.edge === "w" ? { x: 0, y: o.t - W / 2, w: dep, d: W } : { x: P.width - dep, y: o.t - W / 2, w: dep, d: W };
+    if (aisles.some((a) => gap(a, m) < 0.3)) B.push(m);   // 이 층 차로와 이어진(쓰는) 출입구만 막음
+  });
+  // 확장형 30%: 칸이 늘면 확장형 비율이 떨어짐.
+  // (r570) 칸마다 번갈아 정하면 일반·확장형이 한 칸씩 섞여 «따로따로» 보였음 →
+  //  ① 전부 일반으로 채워도 30% 이상이면 그대로(섞지 않음)
+  //  ② 모자라면: 먼저 들어가는 자리 전부를 확장형으로 채우고(모여서 놓임), 남은 자리는 30%가 유지될 때만 일반으로
+  let needExt = false;
+  try { needExt = extendedRequired({ ...P, legalStalls: currentStallRules().legalStalls }); } catch (e) { needExt = false; }
+  const ext0 = (state.stalls || []).filter((q) => q.type === "extended").length;
+  const baseN = (state.stalls || []).length;
+  const pass = (init, mode) => {
+    const out = init.slice();
+    let extN = ext0 + out.filter((q) => q.type === "extended").length;
+    aisles.forEach((a) => {
+      // 네 변 모두(짧은 변 쪽도 — 넓적한 접근 차로 옆에도 칸이 붙게)
+      ["s", "n", "w", "e"].forEach((side) => {
+        const alongX = side === "s" || side === "n";
+        if ((alongX ? a.w : a.d) < SW * 0.95) return;
+        const zone = side === "s" ? { x: a.x, y: a.y - 5.2, w: a.w, d: 5.2 } : side === "n" ? { x: a.x, y: a.y + a.d, w: a.w, d: 5.2 }
+          : side === "w" ? { x: a.x - 5.2, y: a.y, w: 5.2, d: a.d } : { x: a.x + a.w, y: a.y, w: 5.2, d: a.d };
+        const near = B.concat(out).filter((b) => b && ov(b, { x: zone.x - 2.6, y: zone.y - 2.6, w: zone.w + 5.2, d: zone.d + 5.2 }));
+        const lo = (alongX ? a.x : a.y) - 0.3 * SW; const hi = (alongX ? a.x + a.w : a.y + a.d) - 0.7 * SW;
+        for (let u = lo; u <= hi + 1e-6; u += 0.1) {
+          const ext = mode === "ext";
+          if (mode === "ratio" && extN < Math.ceil(0.3 * (baseN + out.length + 1) - 1e-9)) return;   // 일반 하나 더 넣으면 30% 밑
+          const w = ext ? STALL_W_EXTENDED : SW; const dd = ext ? 5.2 : SD;
+          const st = side === "s" ? { x: u, y: a.y - dd, w, d: dd } : side === "n" ? { x: u, y: a.y + a.d, w, d: dd }
+            : side === "w" ? { x: a.x - dd, y: u, w: dd, d: w } : { x: a.x + a.w, y: u, w: dd, d: w };
+          if (st.x < -0.01 || st.y < -0.01 || st.x + st.w > P.width + 0.01 || st.y + st.d > P.depth + 0.01) continue;
+          if (near.some((b) => ov(st, b))) continue;
+          const r3 = (v) => Math.round(v * 1000) / 1000;
+          const q = { ...st, x: r3(st.x), y: r3(st.y), type: ext ? "extended" : "general", phase: "pocket", aisle: { s: "n", n: "s", w: "e", e: "w" }[side], along: alongX ? "x" : "y" };
+          out.push(q); near.push(q); if (ext) extN += 1;
+          u += w - 0.1;
+        }
+      });
+    });
+    return out;
+  };
+  let added = pass([], "general");
+  if (needExt && ext0 < Math.ceil(0.3 * (baseN + added.length) - 1e-9)) {
+    added = pass(pass([], "ext"), "ratio");
+  }
+  if (!added.length) return 0;
+  state.allStalls = (state.allStalls || []).concat(added);
+  const rm = new Set(state.removedStalls || []);
+  state.stalls = state.allStalls.filter((st) => !rm.has(stallKey(st)));
+  return added.length;
 }
 
 function appendTransferNotes() {
@@ -2474,10 +2553,16 @@ function manualBlocks(skip) {
     .concat((state.aisles || []).filter((a) => a && a.w > 0 && a.d > 0))
     .concat((state.columns || []).map((c) => ({ x: c.x - clr, y: c.y - clr, w: c.w + 2 * clr, d: c.d + 2 * clr })))
     .concat(state.cores || []);
-  try { (rampKeepOut(state.ramps, P) || []).forEach((b) => blocks.push(b)); } catch (e) { /* 없음 */ }
+  // (r564) 출입구→램프 1층 통로(passage)는 칸을 막지 않음 — 지하층에선 1층 통로 밑 빈 땅
+  try { (rampKeepOut(state.ramps, P) || []).forEach((b) => { if (!b.passage) blocks.push(b); }); } catch (e) { /* 없음 */ }
   try {
     const mode = state.lowerRampMode || P.lowerRampMode || "alternate";
     [0, 1].forEach((lv) => rampsForLevel(state.ramps, P, lv, mode, state.lowerRampOverrides).forEach((r) => {
+      // (r565) 곡선·꺾인 모듈 램프는 바깥 상자(곡선 안쪽·옆 빈 땅까지 덮음) 말고 실제 램프 조각만 막음
+      if (Array.isArray(r.modules) && r.modules.length) {
+        const rects = moduleRectsL(r);
+        if (rects.length) { rects.forEach((q) => blocks.push(q)); return; }
+      }
       let f = null; try { f = rampFootprintL(r, P); } catch (e) { f = null; }
       if (f) blocks.push(f);
     }));
@@ -2611,7 +2696,7 @@ export function moveStallTo(pt, nx, ny) {
 export function addStallsInRect(rect) {
   const P = state.plate;
   if (!P || !rect || rect.w < 0.5 || rect.d < 0.5) return 0;
-  const SW = 2.5; const SD = 5.0;
+  const SW = 2.5; const SD = stallDepthNow();   // (r568) 엔진과 같은 깊이(확장형 대상이면 5.2)
   const ov = (a, b) => a.x < b.x + b.w - 0.02 && b.x < a.x + a.w - 0.02 && a.y < b.y + b.d - 0.02 && b.y < a.y + a.d - 0.02;
   const aisles = (state.aisles || []).filter((a) => a && a.w > 0 && a.d > 0);
   const blocks = manualBlocks(null);
@@ -2718,9 +2803,34 @@ export function resizeCoreResult(index, rect) {
     state.columns = state.columns.concat([col]); added += 1;
   }));
   { const rm = new Set(state.removedStalls || []); state.stalls = (state.allStalls || []).filter((q) => !rm.has(stallKey(q))); }
+  // (r564) 코어가 떠나서 빈 자리(옛 코어 자리 − 새 코어 자리)에 일반 칸 채우기 — 차로 옆 5m 띠에서 들어가는 만큼
+  let filled = 0;
+  try {
+    const ovA = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.d, b.y + b.d) - Math.max(a.y, b.y));
+    const pts = [];
+    for (let x = old.x + 0.6; x <= old.x + old.w; x += 1.25) for (let y = old.y + 0.6; y <= old.y + old.d; y += 1.25) pts.push({ x, y });
+    for (let guard = 0; guard < 40; guard += 1) {
+      let got = null;
+      const B = manualBlocks(null);
+      for (const pt of pts) {
+        const st = stallSpotNear(pt, B, 3.5);
+        if (!st) continue;
+        if (ovA(st, nc) > 0.01) continue;
+        if (ovA(st, old) < st.w * st.d * 0.5) continue;   // 반 이상이 옛 코어 자리여야(다른 데 칸을 새로 만들지 않게)
+        got = st; break;
+      }
+      if (!got) break;
+      const r3 = (v) => Math.round(v * 1000) / 1000;
+      const add = { ...got, x: r3(got.x), y: r3(got.y), phase: "coreFill" };
+      state.addedStalls = (state.addedStalls || []).concat([add]);
+      state.allStalls = (state.allStalls || state.stalls || []).concat([add]);
+      filled += 1;
+    }
+    if (filled) { const rm = new Set(state.removedStalls || []); state.stalls = state.allStalls.filter((q) => !rm.has(stallKey(q))); }
+  } catch (e) { /* 채우기 실패해도 코어 변경은 그대로 */ }
   restoreLostColumns();
   emit();
-  return { ok: true, hidden: hit.length, removedCols: removed, addedCols: added };
+  return { ok: true, hidden: hit.length, removedCols: removed, addedCols: added, filled };
 }
 
 /** (r541) 칸 하나 넣기용: 지금 장애물 목록(마우스 따라다니는 미리보기에서 매번 다시 안 만들려고) */
@@ -2733,7 +2843,7 @@ export function stallBlocks() { return manualBlocks(null); }
 export function stallSpotNear(pt, blocks = null, maxDist = 6) {
   const P = state.plate;
   if (!P || !pt) return null;
-  const SW = 2.5; const SD = 5.0;
+  const SW = 2.5; const SD = stallDepthNow();   // (r568) 엔진과 같은 깊이(확장형 대상이면 5.2)
   const B = blocks || manualBlocks(null);
   const ov = (a, b) => a.x < b.x + b.w - 0.02 && b.x < a.x + a.w - 0.02 && a.y < b.y + b.d - 0.02 && b.y < a.y + a.d - 0.02;
   const aisles = (state.aisles || []).filter((a) => a && a.w > 0 && a.d > 0 && Math.min(a.w, a.d) >= 3);
