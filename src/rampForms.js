@@ -194,6 +194,9 @@ export function lowerFloorRamp(groundRamp, plate, mode = "alternate", lowerForm 
       form: flushU ? "outer9090" : form,
       insideU,
       flushU,
+      // (r573) 외부 출입 + 같은 자리 U자 층간: 내려가는 입구(B1 쪽 다리)를 출입 램프 도착 자리에서 먼 다리로 자동 선택
+      //  — 가까운 다리에서 시작하면 B1 바로 밖에서 출입 램프 바로 밑을 같은 높이대로 지나가 겹침(사용자 지적)
+      ...(flushU ? { uAuto: true } : {}),
       level: "lower",
       length,
       width,
@@ -789,7 +792,14 @@ function withUDir(shape, ramp, plate) {
 }
 
 export function externalBend9090Shape(ramp, plate, helpers) {
-  return withUDir(externalBend9090Raw(ramp, plate, helpers), ramp, plate);
+  const raw = externalBend9090Raw(ramp, plate, helpers);
+  // (r573) uAuto: ramp.t = 출입 램프 도착 자리(같은 자리 모드). 시작 다리(mouthA)가 그 자리에 더 가까우면 거꾸로(uDir −1)
+  if (ramp.uAuto && ramp.uDir !== 1 && ramp.uDir !== -1 && raw && Number.isFinite(raw.mouthA) && Number.isFinite(ramp.t)) {
+    const dA = Math.abs(raw.mouthA - ramp.t);
+    const dB = Math.abs(raw.mouthB - ramp.t);
+    if (dA < dB - 0.01) return withUDir(raw, { ...ramp, uDir: -1 }, plate);
+  }
+  return withUDir(raw, ramp, plate);
 }
 export function externalUTurn180Shape(ramp, plate, helpers) {
   return withUDir(externalUTurn180Raw(ramp, plate, helpers), ramp, plate);
@@ -895,6 +905,8 @@ function externalBend9090Raw(ramp, plate, helpers) {
     ok: !reason && path.length > 6,
     reason,
     pieces,
+    mouthA,
+    mouthB,
     // (2026-11-29) 화면용: 네모 조각 대신 실제 U자 띠(곡선) — 예전엔 꺾이는 곳을 25m×12.5m 네모로 그려 크고 이상해 보였다
     polygons: (() => {
       const ring = [];

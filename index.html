@@ -6,7 +6,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>주차장 설계</title>
-    <link rel="stylesheet" href="styles.css?v=571" />
+    <link rel="stylesheet" href="styles.css?v=573" />
     <script type="importmap">
       {
         "imports": {
@@ -109,7 +109,7 @@
             <button type="button" id="sketch-rect" class="ghost tiny icon-btn" data-tip="직사각형 (REC) — 한 모서리 → 맞은편 모서리, 또는 가로 Enter → 세로 Enter" aria-label="직사각형 (REC) — 한 모서리 → 맞은편 모서리, 또는 가로 Enter → 세로 Enter"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12"/><circle cx="4" cy="18" r="1.4" fill="currentColor"/><circle cx="20" cy="6" r="1.4" fill="currentColor"/></svg></button>
             <button type="button" id="sketch-ortho" class="ghost tiny icon-btn" data-tip="직교 (F8) — 가로·세로로만 긋기" aria-label="직교 (F8) — 가로·세로로만 긋기"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19V5"/><path d="M5 19h14"/><path d="M5 5l-2 3M5 5l2 3"/><path d="M19 19l-3-2M19 19l-3 2"/></svg></button>
             <button type="button" id="sketch-undo" class="ghost tiny icon-btn" data-tip="되돌리기 (U · Backspace)" aria-label="되돌리기 (U · Backspace)"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
-            <button type="button" id="sketch-close-poly" class="ghost tiny icon-btn" data-tip="닫기 (C) — 첫 점과 이어 외곽 완성" aria-label="닫기 (C) — 첫 점과 이어 외곽 완성"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 18l4-11 8 3 2 8z"/><circle cx="5" cy="18" r="1.6" fill="currentColor"/></svg></button>
+            <button type="button" id="sketch-close-poly" hidden class="ghost tiny icon-btn" data-tip="닫기 (C) — 첫 점과 이어 외곽 완성" aria-label="닫기 (C) — 첫 점과 이어 외곽 완성"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 18l4-11 8 3 2 8z"/><circle cx="5" cy="18" r="1.6" fill="currentColor"/></svg></button>
             <button type="button" id="sketch-clear" class="ghost tiny icon-btn" data-tip="새로 그리기 — 지우고 처음부터" aria-label="새로 그리기 — 지우고 처음부터"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/></svg></button>
             <button type="button" id="sketch-fit" class="ghost tiny icon-btn" data-tip="전체 보기 — 외곽·대지가 다 보이게" aria-label="전체 보기 — 외곽·대지가 다 보이게"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5"/><path d="M20 9V4h-5"/><path d="M4 15v5h5"/><path d="M20 15v5h-5"/></svg></button>
             <button type="button" id="sketch-cancel" class="ghost tiny">취소</button>
@@ -119,8 +119,8 @@
         <p id="sketch-status" class="hint"></p>
         <div id="sketch-busy" class="sketch-busy" hidden><div><i class="sk-spin"></i>적용 중…</div></div>
         <svg id="sketch-svg" class="sketch-svg" preserveAspectRatio="xMidYMid meet"></svg>
-        <div class="sketch-cmdline"><span>명령:</span><input id="sketch-cmd" autocomplete="off" spellcheck="false" placeholder="길이 / @dx,dy / @길이<각도 / x,y / C 닫기 / U 되돌리기 / REC 직사각형 — Enter" /></div>
-        <p class="hint">클릭 = 직사각형 모서리(□ 버튼 다시 누르면 점 찍기) · 휠 = 확대 · 드래그 = 이동 · 더블클릭 = 전체 보기 · 오른쪽 클릭 = 닫기 · 끝점(■)·대지 꼭짓점에 붙음 · 주황 선 = 대지 경계 · 닫은 뒤 ■를 끌어 고치기</p>
+        <div class="sketch-cmdline"><span>명령:</span><input id="sketch-cmd" autocomplete="off" spellcheck="false" placeholder="x,y (모서리) / 가로 Enter → 세로 Enter / @가로,세로 / U 되돌리기 / REC 직사각형 — Enter" /></div>
+        <p class="hint">클릭 = 직사각형 모서리(첫 모서리 → 맞은편 모서리) · 휠 = 확대 · 드래그 = 이동 · 더블클릭 = 전체 보기 · 대지 꼭짓점에 붙음 · 주황 선 = 대지 경계</p>
       </div>
     </main>
 
@@ -230,10 +230,10 @@
           <button type="button" id="suggest-size" class="ghost tiny" hidden>법정 대수로 크기 추천</button>
           <p class="hint" id="suggest-note" hidden></p>
           <details class="plate-more" id="plate-more" hidden>
-            <summary>다른 방법으로 정하기 (사각형 크기 · 기본 모양 · 좌표 · 대지 경계 안쪽)</summary>
+            <summary>다른 방법으로 정하기 (사각형 크기 · 좌표)</summary>
         <div class="choice compact" id="plate-shape-tabs" role="group" aria-label="평면 형태">
           <button type="button" data-shape="rect" class="on">사각형</button>
-          <button type="button" data-shape="draw">그리기</button>
+          <button type="button" data-shape="draw" hidden>그리기</button>
           <button type="button" data-shape="coords">좌표 입력</button>
         </div>
         <div id="plate-rect-fields">
@@ -879,7 +879,7 @@
         <button type="button" id="wizard-next" class="primary">다음</button>
       </nav>
       <select id="circulation" hidden><option value="ccw" selected>반시계</option></select>
-      <p class="note"><span class="hint">버전 2026-12-05 · r571</span></p>
+      <p class="note"><span class="hint">버전 2026-12-06 · r573</span></p>
     </aside>
     </div>
 
@@ -892,7 +892,7 @@
     <button id="plan-expand-hit" type="button" hidden>expand</button>
     <button id="collapse-plan" type="button" hidden>접기</button>
 
-    <script type="module" src="src/main.js?v=571"></script>
+    <script type="module" src="src/main.js?v=573"></script>
     <div id="busy" class="busy" hidden role="status" aria-live="polite">
       <div class="busy-box"><span class="spinner"></span><span id="busy-text">평면 만드는 중…</span><button type="button" id="busy-cancel" class="ghost tiny" hidden>취소</button></div>
     </div>

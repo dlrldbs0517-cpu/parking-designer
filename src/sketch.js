@@ -7,8 +7,8 @@
 // - 그린 뒤에는 꼭짓점을 끌어서 고칠 수 있음
 // 좌표: m, 동 +x, 북 +y. 대지가 있으면 대지 조회 지점 기준, 없으면 임의 원점.
 // 화면: 대지 주소를 조회했으면 지도 위에(api = context.mapDrawApi()), 아니면 격자 도면판에 그린다.
-import { localizer, outerRings } from "./zoning.js?v=571";
-import { outlineProblem as baseProblem, polygonArea } from "./outline.js?v=571";
+import { localizer, outerRings } from "./zoning.js?v=573";
+import { outlineProblem as baseProblem, polygonArea } from "./outline.js?v=573";
 // 외부 검사(예: 변 6m 이상)를 더할 수 있음 — openSketch({ validate })
 const outlineProblem = (pts) => baseProblem(pts) || (S.validate ? S.validate(pts) || "" : "");
 
@@ -338,7 +338,7 @@ function status() {
   const last = S.pts[S.pts.length - 1];
   let t;
   if (S.mode === "rect") {
-    t = !S.rectA ? "직사각형: 첫 모서리를 클릭하면 바로 사각형이 따라와요 — 맞은편 모서리를 클릭 (또는 x,y Enter · 다각형으로 그리려면 □ 버튼 다시)"
+    t = !S.rectA ? "직사각형: 첫 모서리를 클릭하면 바로 사각형이 따라와요 — 맞은편 모서리를 클릭 (또는 x,y Enter)"
       : S.rectW != null ? `직사각형: 가로 ${S.rectW}m — 세로(m)를 입력하고 Enter (마우스가 있는 쪽으로)`
         : "직사각형: 가로(m) 입력 Enter → 세로(m) 입력 Enter, 또는 맞은편 모서리 클릭 / @가로,세로";
   } else if (S.closed && S.mode === "ramp") {
@@ -608,8 +608,8 @@ function bind() {
   $("sketch-ortho").addEventListener("click", () => { S.ortho = !S.ortho; render(); });
   $("sketch-undo").addEventListener("click", undo);
   $("sketch-close-poly").addEventListener("click", close);
-  // (r547) 직사각형 버튼: 직사각형 중(첫 점 전)에 다시 누르면 점 이어 그리기(다각형)로
-  $("sketch-rect").addEventListener("click", () => { if (S.mode === "rect" && !S.rectA && !S.pts.length) { S.mode = "draw"; render(); } else startRect(); });
+  // (r572) 지금은 직사각형만 지원 — □ 버튼을 다시 눌러도 다각형(점 이어 그리기)으로 바꾸지 않음 (r547의 전환 뺌)
+  $("sketch-rect").addEventListener("click", () => startRect());
   $("sketch-clear").addEventListener("click", () => { S.pts = []; S.closed = false; S.ramp = null; S.mode = "rect"; S.rectA = null; S.rectW = null; render(); });
   $("sketch-ramp-dir")?.addEventListener("click", rotateRampDir);
   $("sketch-ramp")?.addEventListener("click", () => { if (!S.closed) return; S.mode = S.mode === "ramp" ? "draw" : "ramp"; S.hover = null; render(); });
